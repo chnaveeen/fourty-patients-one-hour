@@ -1,0 +1,200 @@
+/**
+ * Workflow review categories (workflow labels, not clinically validated triage classifications)
+ */
+export const REVIEW_CATEGORIES = {
+  IMMEDIATE: 'Immediate review',
+  URGENT: 'Urgent review',
+  ROUTINE: 'Routine review',
+  NEEDS_REVIEW: 'Needs review',
+};
+
+export const REVIEW_CATEGORY_META = {
+  'Immediate review': {
+    label: 'Immediate review',
+    badgeClass: 'badge--immediate',
+    color: '#DC2626',
+    rank: 1,
+    reassessIntervalMin: 15,
+    description: 'Flagged for immediate clinician visibility (workflow label only)',
+  },
+  'Urgent review': {
+    label: 'Urgent review',
+    badgeClass: 'badge--urgent',
+    color: '#EA580C',
+    rank: 2,
+    reassessIntervalMin: 30,
+    description: 'Flagged for urgent staff review (workflow label only)',
+  },
+  'Routine review': {
+    label: 'Routine review',
+    badgeClass: 'badge--routine',
+    color: '#2563EB',
+    rank: 3,
+    reassessIntervalMin: 60,
+    description: 'Standard review cadence (workflow label only)',
+  },
+  'Needs review': {
+    label: 'Needs review',
+    badgeClass: 'badge--needs',
+    color: '#D97706',
+    rank: 0,
+    reassessIntervalMin: 20,
+    description: 'Awaiting initial staff review or incomplete intake classification',
+  },
+};
+
+export const VITAL_DEFINITIONS = [
+  { key: 'heartRate', label: 'Heart Rate', shortLabel: 'HR', unit: 'bpm', min: 45, max: 120 },
+  { key: 'systolicBp', label: 'Systolic BP', shortLabel: 'SBP', unit: 'mmHg', min: 90, max: 160 },
+  { key: 'diastolicBp', label: 'Diastolic BP', shortLabel: 'DBP', unit: 'mmHg', min: 55, max: 100 },
+  { key: 'respiratoryRate', label: 'Resp. Rate', shortLabel: 'RR', unit: '/min', min: 10, max: 24 },
+  { key: 'spo2', label: 'SpO2', shortLabel: 'SpO2', unit: '%', min: 94, max: 100 },
+  { key: 'temperature', label: 'Temperature', shortLabel: 'Temp', unit: '°C', min: 35.5, max: 38.0 },
+];
+
+/**
+ * Computes missing information fields for a patient record.
+ * Never treats missing fields or unrecorded vitals as normal.
+ */
+export function getMissingPatientFields(patient) {
+  const missing = [];
+  if (!patient.age && patient.age !== 0) missing.push('Age');
+  if (!patient.sex) missing.push('Sex');
+  if (!patient.chiefComplaint || !patient.chiefComplaint.trim()) missing.push('Chief complaint');
+  if (!patient.symptoms || patient.symptoms.length === 0) missing.push('Symptoms');
+  if (patient.allergyStatus === 'not_assessed' || !patient.allergiesRecorded) {
+    missing.push('Allergy status not assessed');
+  }
+  if (patient.medicationStatus === 'not_assessed') {
+    missing.push('Medication history not assessed');
+  }
+  if (!patient.assignedStaff) missing.push('Assigned staff');
+
+  const latestVitals = patient.vitalsHistory?.[0];
+  if (!latestVitals) {
+    missing.push('All baseline vital signs');
+  } else {
+    VITAL_DEFINITIONS.forEach((v) => {
+      if (latestVitals[v.key] === null || latestVitals[v.key] === undefined || latestVitals[v.key] === '') {
+        missing.push(`${v.shortLabel} not recorded`);
+      }
+    });
+  }
+
+  return missing;
+}
+
+export function getMissingVitalsList(vitalRecord) {
+  if (!vitalRecord) {
+    return VITAL_DEFINITIONS.map((v) => v.label);
+  }
+  return VITAL_DEFINITIONS.filter(
+    (v) => vitalRecord[v.key] === null || vitalRecord[v.key] === undefined || vitalRecord[v.key] === ''
+  ).map((v) => v.label);
+}
+
+export function isVitalOutOfReference(key, value) {
+  if (value === null || value === undefined || value === '') return false;
+  const def = VITAL_DEFINITIONS.find((v) => v.key === key);
+  if (!def) return false;
+  const num = Number(value);
+  if (Number.isNaN(num)) return false;
+  return num < def.min || num > def.max;
+}
+
+/**
+ * Evaluates reassessment status against current reference time.
+ */
+export function getReassessmentStatus(patient, nowMs = Date.now(), customIntervals = null) {
+  const intervalMin =
+    customIntervals?.[patient.reviewCategory] ??
+    REVIEW_CATEGORY_META[patient.reviewCategory]?.reassessIntervalMin ??
+    30;
+
+  const baselineIso = patient.lastReassessmentAt || patient.arrivalTime;
+  const baselineMs = new Date(baselineIso).getTime();
+  const elapsedMin = Math.max(0, Math.floor((nowMs - baselineMs) / 60000));
+  const dueInMin = intervalMin - elapsedMin;
+
+  if (!patient.lastReassessmentAt && elapsedMin >= intervalMin) {
+    return {
+      status: 'overdue',
+      label: `Overdue (${elapsedMin}m since arrival)`,
+      elapsedMin,
+      dueInMin,
+      intervalMin,
+    };
+  }
+
+  if (dueInMin <= 0) {
+    return {
+      status: 'overdue',
+      label: `Overdue by ${Math.abs(dueInMin)}m`,
+      elapsedMin,
+      dueInMin,
+      intervalMin,
+    };
+  }
+
+  if (dueInMin <= 10) {
+    return {
+      status: 'due_soon',
+      label: `Due in ${dueInMin}m`,
+      elapsedMin,
+      dueInMin,
+      intervalMin,
+    };
+  }
+
+  return {
+    status: 'on_track',
+    label: `Due in ${dueInMin}m`,
+    elapsedMin,
+    dueInMin,
+    intervalMin,
+  };
+}
+
+export function formatTimeShort(isoString) {
+  if (!isoString) return 'Not recorded';
+  const d = new Date(isoString);
+  if (Number.isNaN(d.getTime())) return 'Invalid time';
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+}
+
+export function formatDateTimeShort(isoString) {
+  if (!isoString) return 'Not recorded';
+  const d = new Date(isoString);
+  if (Number.isNaN(d.getTime())) return 'Invalid date';
+  return d.toLocaleString([], {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+}
+
+export function formatRelativeMinutes(isoString, nowMs = Date.now()) {
+  if (!isoString) return 'Never';
+  const diffMin = Math.max(0, Math.floor((nowMs - new Date(isoString).getTime()) / 60000));
+  if (diffMin < 1) return 'Just now';
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const hrs = Math.floor(diffMin / 60);
+  const mins = diffMin % 60;
+  return mins > 0 ? `${hrs}h ${mins}m ago` : `${hrs}h ago`;
+}
+
+export function formatVitalCompact(vital) {
+  if (!vital) return 'No vitals recorded';
+  const hr = vital.heartRate ?? '—';
+  const bp =
+    vital.systolicBp != null && vital.diastolicBp != null
+      ? `${vital.systolicBp}/${vital.diastolicBp}`
+      : vital.systolicBp != null
+        ? `${vital.systolicBp}/—`
+        : '—/—';
+  const spo2 = vital.spo2 != null ? `${vital.spo2}%` : '—';
+  const temp = vital.temperature != null ? `${vital.temperature}°C` : '—';
+  return `HR ${hr} · BP ${bp} · SpO2 ${spo2} · ${temp}`;
+}
