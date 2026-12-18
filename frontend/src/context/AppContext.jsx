@@ -297,12 +297,9 @@ export function AppProvider({ children }) {
 
         clearDraft();
         addToast({
-          title: `Patient ${mapped.id} registered`,
-          message:
-            mapped.missingFields.length > 0
-              ? `Registered with ${mapped.missingFields.length} missing intake field(s) flagged.`
-              : 'Patient added to the active queue.',
-          type: mapped.missingFields.length > 0 ? 'warning' : 'success',
+          title: `Patient ${mapped.id} saved successfully`,
+          message: 'AI analysis started automatically in the background.',
+          type: 'success',
         });
         return mapped;
       } catch (err) {
@@ -353,6 +350,81 @@ export function AppProvider({ children }) {
       }
     },
     [addToast, currentUser, refreshNotificationsAndStats, staffList]
+  );
+
+  const assignClinicalPriority = useCallback(
+    async (patientId, { clinicalPriority, reviewStatus, assignedStaffId, reason }) => {
+      try {
+        const updated = await reassessmentsApi.assignPriority(patientId, {
+          clinical_priority: clinicalPriority,
+          review_status: reviewStatus || null,
+          assigned_staff_id: assignedStaffId ? Number(assignedStaffId) : null,
+          reason,
+        });
+        let updatedMapped = null;
+        setPatients((prev) =>
+          prev.map((p) => {
+            if (p.id !== patientId && String(p.numericId) !== String(patientId)) return p;
+            updatedMapped = mapBackendPatientToUi(updated, staffList, p);
+            return updatedMapped;
+          })
+        );
+        refreshNotificationsAndStats();
+        if (currentUser && canViewAuditLogs(currentUser.role)) {
+          auditApi
+            .list({ page: 1, page_size: 50 })
+            .then((r) => setAuditLogs((r?.items || []).map(mapBackendAuditToUi)))
+            .catch(() => {});
+        }
+        addToast({
+          title: 'Clinical priority updated',
+          message: `${updated.patient_code}: ${updated.clinical_priority}`,
+          type: 'success',
+        });
+        return updatedMapped;
+      } catch (err) {
+        const parsed = extractApiError(err, 'Unable to update clinical priority.');
+        addToast({ title: 'Priority update failed', message: parsed.message, type: 'error' });
+        throw new Error(parsed.message);
+      }
+    },
+    [addToast, currentUser, refreshNotificationsAndStats, staffList]
+  );
+
+  const retryPatientAIAnalysis = useCallback(
+    async (patientId) => {
+      try {
+        const raw = await aiApi.retry(patientId);
+        const mapped = mapBackendAISummaryToUi(raw);
+        setPatients((prev) =>
+          prev.map((p) => {
+            if (p.id !== patientId) return p;
+            const nextSummaries = [mapped, ...(p.aiSummaries || []).filter((s) => s.jobStatus !== 'Failed')];
+            return {
+              ...p,
+              aiStatus: 'Completed',
+              aiFlags: mapped.aiFlags || [],
+              aiSummaries: nextSummaries,
+              aiSummary: mapped,
+            };
+          })
+        );
+        addToast({
+          title: 'AI analysis completed',
+          message: `Summary ready for clinical staff review (${patientId}).`,
+          type: 'success',
+        });
+        return mapped;
+      } catch (err) {
+        const parsed = extractApiError(
+          err,
+          'AI analysis is temporarily unavailable. Staff can continue patient assessment.'
+        );
+        addToast({ title: 'AI analysis unavailable', message: parsed.message, type: 'warning' });
+        throw new Error(parsed.message);
+      }
+    },
+    [addToast]
   );
 
   const updateReviewCategory = useCallback(
@@ -460,7 +532,7 @@ export function AppProvider({ children }) {
           finalPatient.lastReassessmentAt = mappedReassessments[0].timestamp;
         }
         finalPatient.aiSummaries = mappedSummaries;
-        finalPatient.aiSummary = mappedSummaries[0] || null;
+        finalPatient.aiSummary = mappedSummaries[0] || finalPatient.aiSummary || null;
         if (existing) {
           return prev.map((p) => (p.id === bp.patient_code ? finalPatient : p));
         }
@@ -470,6 +542,40 @@ export function AppProvider({ children }) {
     },
     [staffList]
   );
+
+  // Automatically poll live queue while any patient has pending or processing background AI analysis
+  const hasPendingAI = useMemo(
+    () => patients.some((p) => p.aiStatus === 'Pending' || p.aiStatus === 'Processing'),
+    [patients]
+  );
+
+  useEffect(() => {
+    if (!currentUser || !hasPendingAI) return undefined;
+    const timer = setInterval(async () => {
+      try {
+        const queueRes = await queueApi.snapshot();
+        setPatients((prev) => {
+          const prevMap = new Map(prev.map((p) => [p.id, p]));
+          return (queueRes?.items || []).map((bp) => {
+            const existing = prevMap.get(bp.patient_code);
+            const mapped = mapBackendPatientToUi(bp, staffList, existing);
+            if (bp.latest_ai_summary) {
+              const latestUi = mapBackendAISummaryToUi(bp.latest_ai_summary);
+              const existingIds = new Set((existing?.aiSummaries || []).map((s) => s.id));
+              mapped.aiSummary = latestUi;
+              mapped.aiSummaries = existingIds.has(latestUi.id)
+                ? existing.aiSummaries.map((s) => (s.id === latestUi.id ? latestUi : s))
+                : [latestUi, ...(existing?.aiSummaries || [])];
+            }
+            return mapped;
+          });
+        });
+      } catch {
+        // Silent background poll retry on next tick
+      }
+    }, 2500);
+    return () => clearInterval(timer);
+  }, [currentUser, hasPendingAI, staffList]);
 
   const createStaffMember = useCallback(
     async (staffPayload) => {
@@ -759,28 +865,46 @@ export function AppProvider({ children }) {
   const metrics = useMemo(() => {
     const nowMs = Date.now();
     let awaitingReview = 0;
+    let awaitingAssessment = 0;
+    let underReview = 0;
     let immediate = 0;
     let urgent = 0;
     let reassessmentRequired = 0;
+    let completedRecords = 0;
     let incompleteRecords = 0;
 
     patients.forEach((p) => {
       if (p.awaitingReview || p.reviewCategory === 'Needs review') awaitingReview += 1;
+      if (
+        (p.clinicalPriority || 'Unassigned') === 'Unassigned' ||
+        p.reviewStatus === 'Awaiting Staff Assessment'
+      ) {
+        awaitingAssessment += 1;
+      }
+      if (['Staff Review Required', 'In Progress'].includes(p.reviewStatus)) {
+        underReview += 1;
+      }
+      if (p.reviewStatus === 'Completed') {
+        completedRecords += 1;
+      }
       if (p.reviewCategory === 'Immediate review') immediate += 1;
       if (p.reviewCategory === 'Urgent review') urgent += 1;
       if (getMissingPatientFields(p).length > 0) incompleteRecords += 1;
       const reassess = getReassessmentStatus(p, nowMs, preferences.reassessIntervals);
-      if (reassess.status === 'overdue' || reassess.status === 'due_soon') {
+      if (reassess.status === 'overdue' || reassess.status === 'due_soon' || p.reviewStatus === 'Reassessment Due') {
         reassessmentRequired += 1;
       }
     });
 
     return {
       totalPatients: patients.length,
+      awaitingAssessment,
+      underReview,
+      reassessmentRequired,
+      completedRecords,
       awaitingReview,
       immediate,
       urgent,
-      reassessmentRequired,
       incompleteRecords,
     };
   }, [patients, preferences.reassessIntervals]);
@@ -816,12 +940,14 @@ export function AppProvider({ children }) {
     clearDraft,
     registerPatient,
     updatePatientRecord,
+    assignClinicalPriority,
     updateReviewCategory,
     assignPatientStaff,
     archivePatient,
     fetchPatientDetails,
     createStaffMember,
     generatePatientAISummary,
+    retryPatientAIAnalysis,
     editAISummary,
     translateAISummary,
     approveAISummary,

@@ -1,27 +1,36 @@
 import { Link } from 'react-router-dom';
-import { Activity, AlertTriangle, Clock, Edit3, Eye, UserCheck } from 'lucide-react';
+import { AlertTriangle, Clock, Eye, Flag, ShieldCheck, Sparkles, UserCheck } from 'lucide-react';
 import PriorityBadge from './PriorityBadge';
 import {
   formatRelativeMinutes,
-  formatTimeShort,
-  formatVitalCompact,
   getMissingPatientFields,
   getReassessmentStatus,
 } from '../utils/clinicalHelpers';
+
+function AIStatusMini({ status }) {
+  if (status === 'Completed') {
+    return <span className="badge badge--success">AI Ready</span>;
+  }
+  if (status === 'Failed') {
+    return <span className="badge badge--danger">AI Unavailable</span>;
+  }
+  return <span className="badge badge--routine">AI {status || 'Pending'}</span>;
+}
 
 export default function PatientCard({
   patient,
   reassessIntervals,
   onEditCategory,
+  canAssignPriority = false,
 }) {
-  const latestVitals = patient.vitalsHistory?.[0];
   const missingFields = getMissingPatientFields(patient);
   const reassess = getReassessmentStatus(patient, Date.now(), reassessIntervals);
+  const aiFlags = patient.aiFlags || patient.aiSummary?.aiFlags || [];
 
   return (
     <article className="card" style={{ padding: '16px' }}>
-      <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '10px', marginBottom: '10px' }}>
-        <div>
+      <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '10px', marginBottom: '8px' }}>
+        <div style={{ minWidth: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
             <Link
               to={`/patients/${patient.id}`}
@@ -30,20 +39,20 @@ export default function PatientCard({
             >
               {patient.id}
             </Link>
-            <span style={{ fontSize: '0.84rem', color: 'var(--color-text-secondary)' }}>
-              {patient.age !== null && patient.age !== undefined ? `${patient.age} y/o` : 'Age missing'}
-              {patient.sex ? ` · ${patient.sex}` : ''}
+            <span style={{ fontWeight: 600, fontSize: '0.95rem', color: 'var(--color-text-primary)' }}>
+              {patient.displayName}
             </span>
           </div>
-          <div className="tabular-nums" style={{ fontSize: '0.78rem', color: 'var(--color-text-secondary)', marginTop: '2px' }}>
-            Arrived {formatTimeShort(patient.arrivalTime)} ({formatRelativeMinutes(patient.arrivalTime)})
+          <div style={{ fontSize: '0.82rem', color: 'var(--color-text-secondary)', marginTop: '2px' }}>
+            {patient.age !== null && patient.age !== undefined ? `${patient.age} y/o` : 'Age not recorded'}
+            {patient.sex ? ` · ${patient.sex}` : ''} · Arrived {formatRelativeMinutes(patient.arrivalTime)}
           </div>
         </div>
-        <PriorityBadge category={patient.reviewCategory} />
+        <PriorityBadge priority={patient.clinicalPriority} />
       </div>
 
-      <p style={{ margin: '0 0 12px', fontSize: '0.9375rem', fontWeight: 600, color: 'var(--color-text-primary)' }}>
-        {patient.chiefComplaint || 'Chief complaint not recorded'}
+      <p style={{ margin: '0 0 12px', fontSize: '0.95rem', fontWeight: 600, color: 'var(--color-primary)' }}>
+        {patient.chiefComplaint || 'Main complaint not recorded'}
       </p>
 
       <div
@@ -54,60 +63,64 @@ export default function PatientCard({
           background: 'var(--color-surface-muted)',
           borderRadius: 'var(--radius-md)',
           border: '1px solid var(--color-border)',
-          fontSize: '0.8125rem',
+          fontSize: '0.84rem',
           marginBottom: '12px',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-          <Activity size={14} color="#2563EB" style={{ flexShrink: 0 }} />
-          <span className="tabular-nums">{formatVitalCompact(latestVitals)}</span>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontWeight: 600 }}>
+            <Sparkles size={14} color="#2563EB" />
+            AI Status:
+          </span>
+          <AIStatusMini status={patient.aiStatus} />
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-          <Clock size={14} color={reassess.status === 'overdue' ? '#DC2626' : '#64748B'} />
-          <span
-            className="tabular-nums"
-            style={{
-              fontWeight: reassess.status === 'overdue' ? 700 : 500,
-              color: reassess.status === 'overdue' ? '#B91C1C' : 'var(--color-text-primary)',
-            }}
-          >
-            {patient.lastReassessmentAt
-              ? `Last check ${formatRelativeMinutes(patient.lastReassessmentAt)}`
-              : 'No reassessment logged'}{' '}
-            · {reassess.label}
+          <Flag size={14} color={aiFlags.length > 0 ? '#D97706' : '#64748B'} />
+          <span>
+            {aiFlags.length > 0
+              ? `AI flags: ${aiFlags[0]}${aiFlags.length > 1 ? ` (+${aiFlags.length - 1})` : ''}`
+              : 'No AI information flags'}
+          </span>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: missingFields.length > 0 ? '#B45309' : '#0F766E', fontWeight: 600 }}>
+          <AlertTriangle size={14} />
+          <span>
+            {missingFields.length > 0
+              ? `${missingFields.length} missing field${missingFields.length > 1 ? 's' : ''}`
+              : 'Core intake recorded'}
           </span>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
           <UserCheck size={14} color="#64748B" />
-          <span>{patient.assignedStaff || 'Unassigned staff'}</span>
+          <span>{patient.assignedStaff || 'Unassigned doctor/nurse'}</span>
         </div>
 
-        {missingFields.length > 0 && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#B45309', fontWeight: 600 }}>
-            <AlertTriangle size={14} />
-            <span>
-              {missingFields.length} missing field{missingFields.length > 1 ? 's' : ''}: {missingFields.slice(0, 2).join(', ')}
-              {missingFields.length > 2 ? '…' : ''}
-            </span>
-          </div>
-        )}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+          <Clock size={14} color={reassess.status === 'overdue' ? '#DC2626' : '#64748B'} />
+          <span>
+            <strong>Status:</strong> {patient.reviewStatus || 'Awaiting Staff Assessment'}
+          </span>
+        </div>
       </div>
 
       <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-        <Link to={`/patients/${patient.id}`} className="btn btn-primary btn-sm" style={{ flex: 1 }}>
-          <Eye size={14} />
-          View Details
+        <Link to={`/patients/${patient.id}`} className="btn btn-secondary" style={{ flex: 1 }}>
+          <Eye size={16} />
+          View Patient
         </Link>
-        <button
-          type="button"
-          className="btn btn-outline btn-sm"
-          onClick={() => onEditCategory(patient)}
-        >
-          <Edit3 size={14} />
-          Category
-        </button>
+        {canAssignPriority && onEditCategory && (
+          <button
+            type="button"
+            className="btn btn-outline"
+            onClick={() => onEditCategory(patient)}
+          >
+            <ShieldCheck size={16} />
+            Prioritise
+          </button>
+        )}
       </div>
     </article>
   );

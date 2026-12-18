@@ -24,7 +24,9 @@ import {
   STAFF_ROLES,
   canApproveAISummary,
   canArchivePatient,
+  canAssignClinicalPriority,
   canCreateStaff,
+  canLogReassessment,
   canViewAuditLogs,
   canViewStaff,
 } from '../../frontend/src/utils/permissions';
@@ -258,6 +260,14 @@ describe('Phase 4 API client, mappers, and RBAC permissions', () => {
 
     expect(canApproveAISummary(STAFF_ROLES.NURSE)).toBe(true);
     expect(canApproveAISummary(STAFF_ROLES.INTAKE_STAFF)).toBe(false);
+
+    expect(canAssignClinicalPriority(STAFF_ROLES.ADMINISTRATOR)).toBe(true);
+    expect(canAssignClinicalPriority(STAFF_ROLES.DOCTOR)).toBe(true);
+    expect(canAssignClinicalPriority(STAFF_ROLES.NURSE)).toBe(false);
+    expect(canAssignClinicalPriority(STAFF_ROLES.INTAKE_STAFF)).toBe(false);
+
+    expect(canLogReassessment(STAFF_ROLES.NURSE)).toBe(true);
+    expect(canLogReassessment(STAFF_ROLES.INTAKE_STAFF)).toBe(false);
   });
 });
 
@@ -343,6 +353,8 @@ describe('Phase 4 UI integration components', () => {
     expect(screen.getByText('Synthetic ankle pain draft summary.')).toBeInTheDocument();
     expect(screen.getByText('Resumen sintético de dolor de tobillo.')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /approve summary/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /analyse with ai/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /retry ai analysis/i })).not.toBeInTheDocument();
 
     // Edit draft
     fireEvent.click(screen.getByRole('button', { name: /edit draft/i }));
@@ -382,5 +394,24 @@ describe('Phase 4 UI integration components', () => {
         reviewNotes: 'Verified against intake record',
       });
     });
+
+    // When background AI analysis fails, display friendly unavailable notice and Retry button ONLY
+    const onRetry = vi.fn().mockResolvedValue({});
+    rerender(
+      <AISummaryPanel
+        patient={{ ...basePatient, aiStatus: 'Failed', aiSummary: null, aiSummaries: [] }}
+        currentUser={{ role: 'Doctor' }}
+        onGenerate={onGenerate}
+        onEdit={onEdit}
+        onTranslate={onTranslate}
+        onApprove={onApprove}
+        onRetry={onRetry}
+      />
+    );
+    expect(
+      screen.getByText(/AI analysis is temporarily unavailable\. Staff can continue patient assessment\./i)
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /retry ai analysis/i }));
+    await waitFor(() => expect(onRetry).toHaveBeenCalledWith('PT-1042'));
   });
 });

@@ -9,6 +9,20 @@ WorkflowReviewCategory = Literal[
     "Routine review",
     "Needs review",
 ]
+WorkflowReviewStatus = Literal[
+    "Awaiting Staff Assessment",
+    "Staff Review Required",
+    "In Progress",
+    "Reassessment Due",
+    "Completed",
+]
+ClinicalPriorityLevel = Literal[
+    "Unassigned",
+    "Priority 1 - Immediate",
+    "Priority 2 - Urgent",
+    "Priority 3 - Semi-Urgent",
+    "Priority 4 - Standard",
+]
 
 
 class PatientCreate(BaseModel):
@@ -22,8 +36,10 @@ class PatientCreate(BaseModel):
     arrival_time: datetime | None = None
 
     chief_complaint: str = Field(..., min_length=1, max_length=500)
+    onset_duration: str | None = Field(default=None, max_length=255)
     symptoms: list[str] = Field(default_factory=list)
     medical_history: str | None = Field(default=None, max_length=4000)
+    additional_observations: str | None = Field(default=None, max_length=4000)
 
     allergies: list[str] = Field(default_factory=list)
     allergy_status: AssessmentStatus | None = None
@@ -31,9 +47,23 @@ class PatientCreate(BaseModel):
     current_medications: list[str] = Field(default_factory=list)
     medication_status: AssessmentStatus | None = None
 
-    # Staff-controlled workflow label only (never algorithmically determined)
+    # Staff-controlled workflow & clinical labels (never algorithmically determined)
     review_category: WorkflowReviewCategory = "Needs review"
+    clinical_priority: ClinicalPriorityLevel = "Unassigned"
+    review_status: WorkflowReviewStatus = "Awaiting Staff Assessment"
     assigned_staff_id: int | None = Field(default=None, ge=1)
+
+    # Optional clinical observations captured during registration
+    heart_rate: int | None = Field(default=None, ge=20, le=260)
+    systolic_bp: int | None = Field(default=None, ge=40, le=280)
+    diastolic_bp: int | None = Field(default=None, ge=20, le=180)
+    respiratory_rate: int | None = Field(default=None, ge=4, le=70)
+    spo2: int | None = Field(default=None, ge=40, le=100)
+    temperature: float | None = Field(default=None, ge=30.0, le=44.0)
+    pain_score: int | None = Field(default=None, ge=0, le=10)
+    consciousness: str | None = Field(default=None, max_length=32)
+    observation_time: datetime | None = None
+    observation_notes: str | None = Field(default=None, max_length=1000)
 
     @field_validator("full_name", "chief_complaint")
     @classmethod
@@ -43,7 +73,7 @@ class PatientCreate(BaseModel):
             raise ValueError("Field cannot be blank or whitespace only.")
         return cleaned
 
-    @field_validator("sex", "contact_info", "medical_history", "patient_code")
+    @field_validator("sex", "contact_info", "medical_history", "patient_code", "onset_duration", "additional_observations", "observation_notes", "consciousness")
     @classmethod
     def normalize_optional_str(cls, value: str | None) -> str | None:
         if value is None:
@@ -84,8 +114,10 @@ class PatientUpdate(BaseModel):
     arrival_time: datetime | None = None
 
     chief_complaint: str | None = Field(default=None, min_length=1, max_length=500)
+    onset_duration: str | None = Field(default=None, max_length=255)
     symptoms: list[str] | None = None
     medical_history: str | None = Field(default=None, max_length=4000)
+    additional_observations: str | None = Field(default=None, max_length=4000)
 
     allergies: list[str] | None = None
     allergy_status: AssessmentStatus | None = None
@@ -94,6 +126,7 @@ class PatientUpdate(BaseModel):
     medication_status: AssessmentStatus | None = None
 
     review_category: WorkflowReviewCategory | None = None
+    review_status: WorkflowReviewStatus | None = None
     assigned_staff_id: int | None = Field(default=None, ge=1)
 
     @field_validator("full_name", "chief_complaint")
@@ -106,7 +139,7 @@ class PatientUpdate(BaseModel):
             raise ValueError("Field cannot be blank or whitespace only.")
         return cleaned
 
-    @field_validator("sex", "contact_info", "medical_history")
+    @field_validator("sex", "contact_info", "medical_history", "onset_duration", "additional_observations")
     @classmethod
     def normalize_optional_str(cls, value: str | None) -> str | None:
         if value is None:
@@ -133,14 +166,25 @@ class PatientResponse(BaseModel):
     contact_info: str | None
     arrival_time: datetime
     chief_complaint: str
+    onset_duration: str | None = None
     symptoms: list[str]
     medical_history: str | None
+    additional_observations: str | None = None
     allergies: list[str]
     allergy_status: str
     current_medications: list[str]
     medication_status: str
     review_category: str
+    clinical_priority: str = "Unassigned"
+    priority_assigned_by_staff_id: int | None = None
+    priority_assigned_by_name: str | None = None
+    priority_assigned_at: datetime | None = None
+    priority_reason: str | None = None
+    review_status: str = "Awaiting Staff Assessment"
+    ai_status: str = "Pending"
+    ai_flags: list[str] = Field(default_factory=list)
     assigned_staff_id: int | None
+    last_reassessment_at: datetime | None = None
     missing_fields: list[str] = Field(default_factory=list)
     is_archived: bool
     archived_at: datetime | None

@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, Query, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request, status
 from sqlalchemy.orm import Session
 
 from backend.app.database import get_db
@@ -12,7 +12,7 @@ from backend.app.schemas.patient_schema import (
     PatientUpdate,
 )
 from backend.app.security.authorization import StaffRole, require_roles
-from backend.app.services import patient_service
+from backend.app.services import gemini_service, patient_service
 
 router = APIRouter(prefix="/patients", tags=["Patients"])
 
@@ -61,18 +61,29 @@ def get_patient(
     "",
     response_model=PatientResponse,
     status_code=status.HTTP_201_CREATED,
-    summary="Register a patient (supports partial registration)",
+    summary="Register a patient (supports partial registration) and automatically trigger background AI analysis",
 )
 def create_patient(
     payload: PatientCreate,
     request: Request,
+    background_tasks: BackgroundTasks,
     current_staff: Staff = Depends(require_roles(*ALL_STAFF_ROLES)),
     db: Session = Depends(get_db),
 ):
     client_ip = request.client.host if request.client else None
-    return patient_service.create_patient(
+    created = patient_service.create_patient(
         db, payload, actor=current_staff, ip_address=client_ip
     )
+    patient_orm = patient_service.get_patient_by_identifier(db, created.patient_code)
+    gemini_service.enqueue_background_ai_analysis(
+        db,
+        patient=patient_orm,
+        actor=current_staff,
+        background_tasks=background_tasks,
+        trigger_reason="patient_registered",
+        ip_address=client_ip,
+    )
+    return patient_service.to_patient_response(patient_orm)
 
 
 @router.put("/{patient_id}", response_model=PatientResponse, summary="Update patient record")
@@ -80,13 +91,28 @@ def update_patient(
     patient_id: str,
     payload: PatientUpdate,
     request: Request,
+    background_tasks: BackgroundTasks,
     current_staff: Staff = Depends(require_roles(*ALL_STAFF_ROLES)),
     db: Session = Depends(get_db),
 ):
     client_ip = request.client.host if request.client else None
-    return patient_service.update_patient(
+    update_data = payload.model_dump(exclude_unset=True)
+    updated = patient_service.update_patient(
         db, patient_id, payload, actor=current_staff, ip_address=client_ip
     )
+    relevant_changes = patient_service.get_changed_relevant_ai_fields(update_data)
+    if relevant_changes:
+        patient_orm = patient_service.get_patient_by_identifier(db, updated.patient_code)
+        gemini_service.enqueue_background_ai_analysis(
+            db,
+            patient=patient_orm,
+            actor=current_staff,
+            background_tasks=background_tasks,
+            trigger_reason="patient_updated",
+            ip_address=client_ip,
+        )
+        return patient_service.to_patient_response(patient_orm)
+    return updated
 
 
 @router.delete(

@@ -1,6 +1,57 @@
 /**
  * Workflow review categories (workflow labels, not clinically validated triage classifications)
  */
+export const REVIEW_STATUSES = [
+  'Awaiting Staff Assessment',
+  'Staff Review Required',
+  'In Progress',
+  'Reassessment Due',
+  'Completed',
+];
+
+export const CLINICAL_PRIORITY_OPTIONS = [
+  {
+    level: 'Priority 1 - Immediate',
+    shortLabel: 'P1 · Immediate',
+    badgeClass: 'badge--immediate',
+    rank: 1,
+    reassessIntervalMin: 15,
+  },
+  {
+    level: 'Priority 2 - Urgent',
+    shortLabel: 'P2 · Urgent',
+    badgeClass: 'badge--urgent',
+    rank: 2,
+    reassessIntervalMin: 30,
+  },
+  {
+    level: 'Priority 3 - Semi-Urgent',
+    shortLabel: 'P3 · Semi-Urgent',
+    badgeClass: 'badge--needs',
+    rank: 3,
+    reassessIntervalMin: 45,
+  },
+  {
+    level: 'Priority 4 - Standard',
+    shortLabel: 'P4 · Standard',
+    badgeClass: 'badge--routine',
+    rank: 4,
+    reassessIntervalMin: 60,
+  },
+];
+
+export function getPriorityMeta(priority) {
+  const found = CLINICAL_PRIORITY_OPTIONS.find((p) => p.level === priority);
+  if (found) return found;
+  return {
+    level: 'Unassigned',
+    shortLabel: 'Awaiting Assessment',
+    badgeClass: 'badge--neutral',
+    rank: 0,
+    reassessIntervalMin: 20,
+  };
+}
+
 export const REVIEW_CATEGORIES = {
   IMMEDIATE: 'Immediate review',
   URGENT: 'Urgent review',

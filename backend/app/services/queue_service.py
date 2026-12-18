@@ -3,18 +3,22 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from backend.app.dependencies import DomainError
+from backend.app.models.ai_summary import AISummary
 from backend.app.models.notification import Notification
 from backend.app.models.patient import Patient
 from backend.app.models.user import Staff
 from backend.app.models.vital_sign import Reassessment, VitalSign
 from backend.app.safety.escalation import (
+    INSTITUTIONAL_PRIORITY_PROTOCOLS,
     INSTITUTIONAL_REASSESSMENT_PROTOCOLS,
+    PRIORITY_TO_CATEGORY,
     compute_reassessment_schedule,
     ensure_utc,
     evaluate_vital_parameters,
 )
 from backend.app.safety.missing_data import compute_missing_patient_fields
 from backend.app.schemas.vital_schema import (
+    ClinicalPriorityAssignRequest,
     ReassessmentCreate,
     ReviewCategoryUpdateRequest,
     VitalSignCreate,
@@ -76,7 +80,7 @@ def record_vital_signs(
         patient_id=patient.id,
         recorded_by_staff_id=actor.id,
         recorded_by_name=actor.full_name,
-        recorded_at=datetime.now(timezone.utc),
+        recorded_at=payload.recorded_at or datetime.now(timezone.utc),
         heart_rate=payload.heart_rate,
         systolic_bp=payload.systolic_bp,
         diastolic_bp=payload.diastolic_bp,
@@ -138,6 +142,71 @@ def list_patient_vitals(db: Session, *, patient_identifier: str) -> list[VitalSi
             .order_by(VitalSign.recorded_at.desc(), VitalSign.id.desc())
         ).all()
     )
+
+
+def assign_clinical_priority(
+    db: Session,
+    *,
+    patient_identifier: str,
+    payload: ClinicalPriorityAssignRequest,
+    actor: Staff,
+    ip_address: str | None = None,
+):
+    """Assign or update staff-approved clinical priority strictly per institutional protocol."""
+    patient = get_patient_by_identifier(db, patient_identifier, include_archived=False)
+    now = datetime.now(timezone.utc)
+    prev_priority = patient.clinical_priority or "Unassigned"
+    prev_status = patient.review_status or "Awaiting Staff Assessment"
+
+    patient.clinical_priority = payload.clinical_priority
+    patient.priority_assigned_by_staff_id = actor.id
+    patient.priority_assigned_by_name = actor.full_name
+    patient.priority_assigned_at = now
+    patient.priority_reason = payload.reason
+
+    mapped_category = PRIORITY_TO_CATEGORY.get(payload.clinical_priority, "Needs review")
+    patient.review_category = mapped_category
+
+    if payload.review_status is not None:
+        patient.review_status = payload.review_status
+    elif payload.clinical_priority == "Unassigned":
+        patient.review_status = "Awaiting Staff Assessment"
+    elif patient.review_status == "Awaiting Staff Assessment":
+        patient.review_status = "In Progress"
+
+    if payload.assigned_staff_id is not None:
+        exists = db.scalar(select(Staff.id).where(Staff.id == payload.assigned_staff_id))
+        if exists is None:
+            raise DomainError(
+                status_code=404,
+                code="STAFF_NOT_FOUND",
+                message=f"Assigned staff member with id {payload.assigned_staff_id} was not found.",
+            )
+        patient.assigned_staff_id = payload.assigned_staff_id
+
+    record_audit_event(
+        db,
+        event_type="CLINICAL_PRIORITY_ASSIGNED",
+        target_type="patient",
+        staff_id=actor.id,
+        actor_username=actor.username,
+        actor_role=actor.role,
+        target_id=patient.patient_code,
+        patient_id=patient.id,
+        details={
+            "changed_fields": {
+                "clinical_priority": {"previous": prev_priority, "new": patient.clinical_priority},
+                "review_status": {"previous": prev_status, "new": patient.review_status},
+            },
+            "reason": payload.reason,
+        },
+        ip_address=ip_address,
+        commit=False,
+    )
+
+    db.commit()
+    db.refresh(patient)
+    return to_patient_response(patient)
 
 
 def update_review_category_with_reason(
@@ -413,10 +482,17 @@ def get_live_queue_snapshot(db: Session) -> dict:
     metrics = {
         "total_patients": len(active_patients),
         "awaiting_review": 0,
+        "awaiting_assessment": 0,
+        "under_review": 0,
         "immediate": 0,
         "urgent": 0,
         "reassessment_required": 0,
+        "completed_records": 0,
         "incomplete_records": 0,
+    }
+
+    priority_rank_map = {
+        entry["level"]: entry["rank"] for entry in INSTITUTIONAL_PRIORITY_PROTOCOLS
     }
 
     enriched_items = []
@@ -433,6 +509,12 @@ def get_live_queue_snapshot(db: Session) -> dict:
             .order_by(Reassessment.completed_at.desc(), Reassessment.id.desc())
             .limit(10)
         ).all()
+        latest_ai = db.scalar(
+            select(AISummary)
+            .where(AISummary.patient_id == patient.id)
+            .order_by(AISummary.created_at.desc(), AISummary.id.desc())
+            .limit(1)
+        )
 
         schedule = compute_reassessment_schedule(
             review_category=patient.review_category,
@@ -442,14 +524,23 @@ def get_live_queue_snapshot(db: Session) -> dict:
         )
         missing = compute_missing_patient_fields(patient)
 
+        clin_priority = patient.clinical_priority or "Unassigned"
+        rev_status = patient.review_status or "Awaiting Staff Assessment"
+
         if patient.review_category == "Needs review":
             metrics["awaiting_review"] += 1
-        if patient.review_category == "Immediate review":
+        if clin_priority == "Unassigned" or rev_status == "Awaiting Staff Assessment":
+            metrics["awaiting_assessment"] += 1
+        if rev_status in ("Staff Review Required", "In Progress"):
+            metrics["under_review"] += 1
+        if patient.review_category == "Immediate review" or clin_priority == "Priority 1 - Immediate":
             metrics["immediate"] += 1
-        if patient.review_category == "Urgent review":
+        if patient.review_category == "Urgent review" or clin_priority == "Priority 2 - Urgent":
             metrics["urgent"] += 1
-        if schedule["status"] in ("overdue", "due_soon"):
+        if schedule["status"] in ("overdue", "due_soon") or rev_status == "Reassessment Due":
             metrics["reassessment_required"] += 1
+        if rev_status == "Completed":
+            metrics["completed_records"] += 1
         if missing or latest_vital is None or (latest_vital.missing_parameters):
             metrics["incomplete_records"] += 1
 
@@ -476,6 +567,26 @@ def get_live_queue_snapshot(db: Session) -> dict:
             if latest_vital
             else None
         )
+        patient_resp["latest_ai_summary"] = (
+            {
+                "id": latest_ai.id,
+                "summary_text": latest_ai.summary_text,
+                "documented_facts": latest_ai.documented_facts or [],
+                "patient_reported_info": latest_ai.patient_reported_info or [],
+                "missing_information": latest_ai.missing_information or [],
+                "unclear_or_contradictory": latest_ai.unclear_or_contradictory or [],
+                "ai_flags": latest_ai.ai_flags or [],
+                "job_status": latest_ai.job_status,
+                "error_message": latest_ai.error_message,
+                "status": latest_ai.status,
+                "is_approved": latest_ai.is_approved,
+                "version_number": latest_ai.version_number,
+                "created_at": latest_ai.created_at,
+                "updated_at": latest_ai.updated_at,
+            }
+            if latest_ai
+            else None
+        )
         patient_resp["reassessments"] = [
             {
                 "id": r.id,
@@ -490,9 +601,25 @@ def get_live_queue_snapshot(db: Session) -> dict:
         ]
         enriched_items.append(patient_resp)
 
+    # Sort queue strictly by staff-approved clinical priority & review state (never by AI score)
+    def _staff_queue_sort_key(item: dict):
+        if item.get("review_status") == "Completed":
+            tier = 99
+        elif item.get("clinical_priority") in priority_rank_map:
+            rank = priority_rank_map[item["clinical_priority"]]
+            tier = 1 if rank == 1 else rank + 1
+        else:
+            # Unassigned patients remain immediately visible for staff assessment
+            tier = 2
+        arrival = ensure_utc(item.get("arrival_time")) or datetime.now(timezone.utc)
+        return (tier, arrival.timestamp())
+
+    enriched_items.sort(key=_staff_queue_sort_key)
+
     return {
         "metrics": metrics,
         "protocols": INSTITUTIONAL_REASSESSMENT_PROTOCOLS,
+        "priority_protocols": INSTITUTIONAL_PRIORITY_PROTOCOLS,
         "items": enriched_items,
     }
 

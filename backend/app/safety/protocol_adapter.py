@@ -31,6 +31,38 @@ PROHIBITED_DECISION_KEYS = (
     "review_category",
 )
 
+PROHIBITED_LINE_PATTERNS = re.compile(
+    r"\b(?:prescribe|prescription|diagnose|diagnosis|triage category|priority level|urgency score|queue position)\b",
+    re.IGNORECASE,
+)
+
+
+def sanitize_analysis_items(raw_items: Any, *, max_items: int = 12) -> list[str]:
+    """Normalize string arrays from Gemini output, deduplicating and excluding directive/diagnostic lines."""
+    if isinstance(raw_items, str):
+        candidates = [raw_items]
+    elif isinstance(raw_items, list):
+        candidates = raw_items
+    else:
+        return []
+
+    cleaned_list: list[str] = []
+    seen: set[str] = set()
+    for item in candidates:
+        text = str(item).strip()
+        if not text:
+            continue
+        if PROHIBITED_LINE_PATTERNS.search(text):
+            continue
+        lowered = text.lower()
+        if lowered in seen:
+            continue
+        seen.add(lowered)
+        cleaned_list.append(text[:300])
+        if len(cleaned_list) >= max_items:
+            break
+    return cleaned_list
+
 
 def sanitize_structured_extraction(raw_extraction: dict[str, Any] | None) -> dict[str, Any]:
     """

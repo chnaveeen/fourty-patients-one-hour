@@ -71,9 +71,9 @@
   --shadow-lg: 0 12px 28px rgba(15, 23, 42, 0.14);
 
   /* Layout Dimensions */
-  --sidebar-width: 260px;
-  --sidebar-collapsed-width: 76px;
-  --navbar-height: 68px;
+  --sidebar-width: 240px;
+  --sidebar-collapsed-width: 72px;
+  --navbar-height: 64px;
 
   font-family: var(--font-sans);
   font-size: 16px;
@@ -97,6 +97,7 @@ body {
   margin: 0;
   padding: 0;
   min-height: 100%;
+  overflow-x: hidden;
   background-color: var(--color-bg);
   color: var(--color-text-primary);
 }

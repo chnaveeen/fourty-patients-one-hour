@@ -56,12 +56,19 @@ class AISummaryResponse(BaseModel):
     patient_id: int
     summary_text: str
     structured_extraction: dict[str, Any]
+    documented_facts: list[str] = Field(default_factory=list)
+    patient_reported_info: list[str] = Field(default_factory=list)
     missing_information: list[str]
+    unclear_or_contradictory: list[str] = Field(default_factory=list)
+    ai_flags: list[str] = Field(default_factory=list)
     source_language: str
     target_language: str | None
     translated_summary: str | None
     model_name: str
     safety_disclaimer: str
+    job_status: str = "Completed"
+    error_message: str | None = None
+    version_number: int = 1
     status: str
     is_approved: bool
     created_by_staff_id: int | None
@@ -93,6 +100,27 @@ def summarize_patient_intake(
         patient_identifier=patient_id,
         raw_notes=payload.raw_notes,
         source_language=payload.source_language,
+        actor=current_staff,
+        ip_address=client_ip,
+    )
+    return AISummaryResponse.model_validate(summary)
+
+
+@router.post(
+    "/patients/{patient_id}/retry",
+    response_model=AISummaryResponse,
+    summary="Retry Gemini analysis only when the previous background analysis failed",
+)
+def retry_patient_analysis(
+    patient_id: str,
+    request: Request,
+    current_staff: Staff = Depends(require_roles(*ALL_STAFF_ROLES)),
+    db: Session = Depends(get_db),
+):
+    client_ip = request.client.host if request.client else None
+    summary = gemini_service.retry_failed_ai_analysis(
+        db,
+        patient_identifier=patient_id,
         actor=current_staff,
         ip_address=client_ip,
     )

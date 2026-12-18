@@ -1,11 +1,11 @@
-from fastapi import APIRouter, Depends, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Request, status
 from sqlalchemy.orm import Session
 
 from backend.app.database import get_db
 from backend.app.models.user import Staff
 from backend.app.schemas.vital_schema import VitalSignCreate, VitalSignResponse
 from backend.app.security.authorization import StaffRole, require_roles
-from backend.app.services import queue_service
+from backend.app.services import gemini_service, patient_service, queue_service
 
 router = APIRouter(prefix="/patients", tags=["Vital Signs"])
 
@@ -41,6 +41,7 @@ def create_patient_vital(
     patient_id: str,
     payload: VitalSignCreate,
     request: Request,
+    background_tasks: BackgroundTasks,
     current_staff: Staff = Depends(require_roles(*ALL_STAFF_ROLES)),
     db: Session = Depends(get_db),
 ):
@@ -50,6 +51,15 @@ def create_patient_vital(
         patient_identifier=patient_id,
         payload=payload,
         actor=current_staff,
+        ip_address=client_ip,
+    )
+    patient_orm = patient_service.get_patient_by_identifier(db, patient_id)
+    gemini_service.enqueue_background_ai_analysis(
+        db,
+        patient=patient_orm,
+        actor=current_staff,
+        background_tasks=background_tasks,
+        trigger_reason="vitals_recorded",
         ip_address=client_ip,
     )
     return VitalSignResponse.model_validate(vital)

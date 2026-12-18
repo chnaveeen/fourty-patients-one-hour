@@ -56,6 +56,7 @@ export default function Navbar({ pageTitle, pageSubtitle, onOpenMobileMenu }) {
       .filter(
         (p) =>
           p.id.toLowerCase().includes(q) ||
+          (p.displayName || '').toLowerCase().includes(q) ||
           (p.chiefComplaint || '').toLowerCase().includes(q) ||
           (p.assignedStaff || '').toLowerCase().includes(q)
       )
@@ -126,9 +127,9 @@ export default function Navbar({ pageTitle, pageSubtitle, onOpenMobileMenu }) {
                     >
                       <div style={{ minWidth: 0 }}>
                         <div style={{ fontWeight: 700, fontSize: '0.84rem', color: 'var(--color-primary)' }} className="tabular-nums">
-                          {p.id}{' '}
+                          {p.id} · {p.displayName}{' '}
                           <span style={{ fontWeight: 500, color: 'var(--color-text-secondary)' }}>
-                            · {p.age ?? '?'}y
+                            ({p.age ?? '?'}y)
                           </span>
                         </div>
                         <div
@@ -143,7 +144,7 @@ export default function Navbar({ pageTitle, pageSubtitle, onOpenMobileMenu }) {
                           {p.chiefComplaint || 'No chief complaint recorded'}
                         </div>
                       </div>
-                      <PriorityBadge category={p.reviewCategory} />
+                      <PriorityBadge priority={p.clinicalPriority} />
                     </button>
                   ))
                 )}

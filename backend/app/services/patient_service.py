@@ -6,9 +6,27 @@ from sqlalchemy.orm import Session
 from backend.app.dependencies import DomainError
 from backend.app.models.patient import Patient
 from backend.app.models.user import Staff
+from backend.app.models.vital_sign import VitalSign
+from backend.app.safety.escalation import evaluate_vital_parameters
 from backend.app.safety.missing_data import compute_missing_patient_fields
 from backend.app.schemas.patient_schema import PatientCreate, PatientResponse, PatientUpdate
 from backend.app.services.audit_service import record_audit_event
+
+RELEVANT_AI_FIELDS = frozenset(
+    {
+        "age",
+        "sex",
+        "chief_complaint",
+        "onset_duration",
+        "symptoms",
+        "medical_history",
+        "additional_observations",
+        "allergies",
+        "allergy_status",
+        "current_medications",
+        "medication_status",
+    }
+)
 
 
 def to_patient_response(patient: Patient) -> PatientResponse:
@@ -22,14 +40,25 @@ def to_patient_response(patient: Patient) -> PatientResponse:
         contact_info=patient.contact_info,
         arrival_time=patient.arrival_time,
         chief_complaint=patient.chief_complaint,
+        onset_duration=patient.onset_duration,
         symptoms=patient.symptoms or [],
         medical_history=patient.medical_history,
+        additional_observations=patient.additional_observations,
         allergies=patient.allergies or [],
         allergy_status=patient.allergy_status,
         current_medications=patient.current_medications or [],
         medication_status=patient.medication_status,
         review_category=patient.review_category,
+        clinical_priority=patient.clinical_priority or "Unassigned",
+        priority_assigned_by_staff_id=patient.priority_assigned_by_staff_id,
+        priority_assigned_by_name=patient.priority_assigned_by_name,
+        priority_assigned_at=patient.priority_assigned_at,
+        priority_reason=patient.priority_reason,
+        review_status=patient.review_status or "Awaiting Staff Assessment",
+        ai_status=patient.ai_status or "Pending",
+        ai_flags=patient.ai_flags or [],
         assigned_staff_id=patient.assigned_staff_id,
+        last_reassessment_at=patient.last_reassessment_at,
         missing_fields=compute_missing_patient_fields(patient),
         is_archived=patient.is_archived,
         archived_at=patient.archived_at,
@@ -163,17 +192,58 @@ def create_patient(
         contact_info=payload.contact_info,
         arrival_time=payload.arrival_time or datetime.now(timezone.utc),
         chief_complaint=payload.chief_complaint,
+        onset_duration=payload.onset_duration,
         symptoms=payload.symptoms,
         medical_history=payload.medical_history,
+        additional_observations=payload.additional_observations,
         allergies=payload.allergies,
         allergy_status=payload.allergy_status or "not_assessed",
         current_medications=payload.current_medications,
         medication_status=payload.medication_status or "not_assessed",
         review_category=payload.review_category,
+        clinical_priority=payload.clinical_priority or "Unassigned",
+        review_status=payload.review_status or "Awaiting Staff Assessment",
+        ai_status="Pending",
+        ai_flags=[],
         assigned_staff_id=payload.assigned_staff_id,
     )
     db.add(patient)
     db.flush()
+
+    # Record initial baseline vital signs if supplied during registration
+    has_initial_vital = any(
+        getattr(payload, field, None) is not None
+        for field in (
+            "heart_rate",
+            "systolic_bp",
+            "diastolic_bp",
+            "respiratory_rate",
+            "spo2",
+            "temperature",
+            "pain_score",
+        )
+    )
+    if has_initial_vital:
+        missing_params, flagged_params = evaluate_vital_parameters(payload)
+        vital = VitalSign(
+            patient_id=patient.id,
+            recorded_by_staff_id=actor.id if actor else None,
+            recorded_by_name=actor.full_name if actor else "Intake Staff",
+            recorded_at=payload.observation_time or datetime.now(timezone.utc),
+            heart_rate=payload.heart_rate,
+            systolic_bp=payload.systolic_bp,
+            diastolic_bp=payload.diastolic_bp,
+            respiratory_rate=payload.respiratory_rate,
+            spo2=payload.spo2,
+            temperature=payload.temperature,
+            pain_score=payload.pain_score,
+            consciousness=payload.consciousness or "Alert",
+            notes=payload.observation_notes,
+            missing_parameters=missing_params,
+            flagged_parameters=flagged_params,
+        )
+        db.add(vital)
+        db.flush()
 
     missing = compute_missing_patient_fields(patient)
     record_audit_event(
@@ -196,6 +266,10 @@ def create_patient(
     db.commit()
     db.refresh(patient)
     return to_patient_response(patient)
+
+
+def get_changed_relevant_ai_fields(update_data: dict) -> list[str]:
+    return [k for k in update_data.keys() if k in RELEVANT_AI_FIELDS]
 
 
 def update_patient(
@@ -253,6 +327,10 @@ def update_patient(
     db.commit()
     db.refresh(patient)
     return to_patient_response(patient)
+
+
+def get_changed_relevant_ai_fields(update_data: dict) -> list[str]:
+    return [k for k in update_data.keys() if k in RELEVANT_AI_FIELDS]
 
 
 def archive_patient(

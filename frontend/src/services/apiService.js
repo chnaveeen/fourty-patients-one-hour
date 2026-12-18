@@ -75,6 +75,12 @@ export const aiApi = {
     );
     return res.data;
   },
+  async retry(patientId) {
+    const res = await apiClient.post(
+      `/ai/patients/${encodeURIComponent(patientId)}/retry`
+    );
+    return res.data;
+  },
   async listForPatient(patientId, approvedOnly = false) {
     const res = await apiClient.get(
       `/ai/patients/${encodeURIComponent(patientId)}/summaries`,
@@ -142,6 +148,13 @@ export const reassessmentsApi = {
     const res = await apiClient.post(
       `/patients/${encodeURIComponent(patientId)}/reassessments`,
       payload
+    );
+    return res.data;
+  },
+  async assignPriority(patientId, { clinical_priority, review_status, assigned_staff_id, reason }) {
+    const res = await apiClient.put(
+      `/patients/${encodeURIComponent(patientId)}/priority`,
+      { clinical_priority, review_status, assigned_staff_id, reason }
     );
     return res.data;
   },

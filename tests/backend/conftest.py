@@ -4,10 +4,20 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.app import create_app
+from backend.app.config import get_settings
 from backend.app.database import create_db_engine, get_db, init_db
 from backend.app.models.user import Staff
 from backend.app.security.authentication import create_access_token, hash_password
 from backend.app.security.authorization import AccountStatus, StaffRole
+
+
+@pytest.fixture(autouse=True)
+def _isolate_offline_gemini_key(monkeypatch):
+    """Ensure offline backend unit tests do not call live external Gemini APIs unless explicitly enabled."""
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
 
 
 @pytest.fixture()

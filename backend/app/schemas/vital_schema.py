@@ -2,6 +2,8 @@ from datetime import datetime
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from backend.app.schemas.patient_schema import ClinicalPriorityLevel, WorkflowReviewStatus
+
 WorkflowReviewCategory = Literal[
     "Immediate review",
     "Urgent review",
@@ -29,6 +31,7 @@ class VitalSignCreate(BaseModel):
     temperature: float | None = Field(default=None, ge=30.0, le=44.0)
     pain_score: int | None = Field(default=None, ge=0, le=10)
     consciousness: ConsciousnessLevel | None = "Alert"
+    recorded_at: datetime | None = None
     notes: str | None = Field(default=None, max_length=1000)
 
     @field_validator("notes")
@@ -107,6 +110,21 @@ class ReassessmentResponse(BaseModel):
     new_review_category: str
     acknowledged: bool
     completed_at: datetime
+
+
+class ClinicalPriorityAssignRequest(BaseModel):
+    clinical_priority: ClinicalPriorityLevel
+    review_status: WorkflowReviewStatus | None = None
+    assigned_staff_id: int | None = Field(default=None, ge=1)
+    reason: str = Field(..., min_length=3, max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def clean_priority_reason(cls, value: str) -> str:
+        cleaned = value.strip()
+        if len(cleaned) < 3:
+            raise ValueError("Reason must be at least 3 characters.")
+        return cleaned
 
 
 class ReviewCategoryUpdateRequest(BaseModel):

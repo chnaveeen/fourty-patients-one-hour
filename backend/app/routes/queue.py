@@ -3,7 +3,10 @@ from sqlalchemy.orm import Session
 
 from backend.app.database import get_db
 from backend.app.models.user import Staff
-from backend.app.safety.escalation import INSTITUTIONAL_REASSESSMENT_PROTOCOLS
+from backend.app.safety.escalation import (
+    INSTITUTIONAL_PRIORITY_PROTOCOLS,
+    INSTITUTIONAL_REASSESSMENT_PROTOCOLS,
+)
 from backend.app.security.authorization import StaffRole, require_roles
 from backend.app.services import queue_service
 
@@ -34,8 +37,11 @@ def get_arrival_stats(
     return queue_service.get_live_arrival_statistics(db, window_minutes=window_minutes)
 
 
-@router.get("/protocols", summary="Get institutional reassessment protocol intervals")
+@router.get("/protocols", summary="Get institutional reassessment and clinical priority protocols")
 def get_protocols(
     _current_staff: Staff = Depends(require_roles(*ALL_STAFF_ROLES)),
 ):
-    return {"reassessment_intervals": INSTITUTIONAL_REASSESSMENT_PROTOCOLS}
+    return {
+        "reassessment_intervals": INSTITUTIONAL_REASSESSMENT_PROTOCOLS,
+        "priority_protocols": INSTITUTIONAL_PRIORITY_PROTOCOLS,
+    }

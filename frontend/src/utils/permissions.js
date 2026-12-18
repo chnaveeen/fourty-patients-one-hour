@@ -25,6 +25,18 @@ export function canViewAuditLogs(role) {
   return role === STAFF_ROLES.ADMINISTRATOR;
 }
 
+export function canAssignClinicalPriority(role) {
+  return [STAFF_ROLES.ADMINISTRATOR, STAFF_ROLES.DOCTOR].includes(role);
+}
+
+export function canLogReassessment(role) {
+  return [
+    STAFF_ROLES.ADMINISTRATOR,
+    STAFF_ROLES.DOCTOR,
+    STAFF_ROLES.NURSE,
+  ].includes(role);
+}
+
 export function canApproveAISummary(role) {
   return [
     STAFF_ROLES.ADMINISTRATOR,

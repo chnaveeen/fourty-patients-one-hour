@@ -2,46 +2,48 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ShieldAlert, UserPlus } from 'lucide-react';
 import CategoryEditModal from '../components/CategoryEditModal';
-import FilterPanel from '../components/FilterPanel';
 import LoadingSpinner from '../components/LoadingSpinner';
 import PatientCard from '../components/PatientCard';
 import PatientTable from '../components/PatientTable';
 import SearchBar from '../components/SearchBar';
 import { useApp } from '../hooks/useApp';
-import {
-  REVIEW_CATEGORY_META,
-  getMissingPatientFields,
-  getReassessmentStatus,
-} from '../utils/clinicalHelpers';
+import { getPriorityMeta, getReassessmentStatus } from '../utils/clinicalHelpers';
+import { canAssignClinicalPriority } from '../utils/permissions';
 
-const PAGE_SIZE = 7;
+const PAGE_SIZE = 10;
+
+const QUEUE_FILTERS = [
+  { key: 'ALL', label: 'All Patients' },
+  { key: 'AWAITING', label: 'Awaiting Staff Assessment' },
+  { key: 'REVIEW_REQUIRED', label: 'Staff Review Required' },
+  { key: 'IN_PROGRESS', label: 'In Progress' },
+  { key: 'REASSESSMENT_DUE', label: 'Reassessment Due' },
+  { key: 'COMPLETED', label: 'Completed' },
+];
 
 export default function PatientQueuePage() {
-  const { patients, staffList, preferences, updateReviewCategory, dataLoading } = useApp();
+  const {
+    currentUser,
+    patients,
+    staffList,
+    preferences,
+    assignClinicalPriority,
+    dataLoading,
+  } = useApp();
   const [searchParams] = useSearchParams();
 
   const [search, setSearch] = useState('');
-  const [filters, setFilters] = useState(() => ({
-    category: searchParams.get('category') || 'ALL',
-    reassessment: searchParams.get('reassessment') || 'ALL',
-    missingOnly: searchParams.get('missing') === '1',
-    staff: 'ALL',
-  }));
-  const [sortField, setSortField] = useState('reviewCategory');
-  const [sortDir, setSortDir] = useState('asc');
+  const [activeFilter, setActiveFilter] = useState(
+    () => searchParams.get('filter') || 'ALL'
+  );
   const [page, setPage] = useState(1);
   const [editingPatient, setEditingPatient] = useState(null);
 
+  const canPrioritise = canAssignClinicalPriority(currentUser?.role);
+
   useEffect(() => {
-    const cat = searchParams.get('category');
-    const missing = searchParams.get('missing');
-    if (cat || missing) {
-      setFilters((prev) => ({
-        ...prev,
-        category: cat || prev.category,
-        missingOnly: missing === '1' ? true : prev.missingOnly,
-      }));
-    }
+    const f = searchParams.get('filter');
+    if (f) setActiveFilter(f);
   }, [searchParams]);
 
   const filteredAndSorted = useMemo(() => {
@@ -52,57 +54,58 @@ export default function PatientQueuePage() {
       if (q) {
         const matchesQuery =
           p.id.toLowerCase().includes(q) ||
+          (p.displayName || '').toLowerCase().includes(q) ||
           (p.chiefComplaint || '').toLowerCase().includes(q) ||
-          (p.assignedStaff || '').toLowerCase().includes(q) ||
-          (p.symptoms || []).some((s) => s.toLowerCase().includes(q));
+          (p.assignedStaff || '').toLowerCase().includes(q);
         if (!matchesQuery) return false;
       }
 
-      if (filters.category !== 'ALL' && p.reviewCategory !== filters.category) {
-        return false;
-      }
+      const reassess = getReassessmentStatus(p, nowMs, preferences.reassessIntervals);
+      const revStatus = p.reviewStatus || 'Awaiting Staff Assessment';
+      const clinPriority = p.clinicalPriority || 'Unassigned';
 
-      if (filters.missingOnly && getMissingPatientFields(p).length === 0) {
-        return false;
+      if (activeFilter === 'AWAITING') {
+        return clinPriority === 'Unassigned' || revStatus === 'Awaiting Staff Assessment';
       }
-
-      if (filters.staff === 'UNASSIGNED' && p.assignedStaff) {
-        return false;
+      if (activeFilter === 'REVIEW_REQUIRED') {
+        return (
+          revStatus === 'Staff Review Required' ||
+          (p.aiFlags || p.aiSummary?.aiFlags || []).length > 0
+        );
       }
-      if (filters.staff !== 'ALL' && filters.staff !== 'UNASSIGNED' && p.assignedStaff !== filters.staff) {
-        return false;
+      if (activeFilter === 'IN_PROGRESS') {
+        return revStatus === 'In Progress';
       }
-
-      if (filters.reassessment !== 'ALL') {
-        const r = getReassessmentStatus(p, nowMs, preferences.reassessIntervals);
-        if (r.status !== filters.reassessment) return false;
+      if (activeFilter === 'REASSESSMENT_DUE') {
+        return (
+          revStatus === 'Reassessment Due' ||
+          reassess.status === 'overdue' ||
+          reassess.status === 'due_soon'
+        );
       }
-
+      if (activeFilter === 'COMPLETED') {
+        return revStatus === 'Completed';
+      }
       return true;
     });
 
+    // Staff-controlled queue sort order (never sorted using AI urgency scores)
     list.sort((a, b) => {
-      let comparison = 0;
-      if (sortField === 'id') {
-        comparison = a.id.localeCompare(b.id);
-      } else if (sortField === 'age') {
-        comparison = (a.age ?? -1) - (b.age ?? -1);
-      } else if (sortField === 'arrivalTime') {
-        comparison = new Date(a.arrivalTime).getTime() - new Date(b.arrivalTime).getTime();
-      } else if (sortField === 'lastReassessmentAt') {
-        const aTime = a.lastReassessmentAt ? new Date(a.lastReassessmentAt).getTime() : 0;
-        const bTime = b.lastReassessmentAt ? new Date(b.lastReassessmentAt).getTime() : 0;
-        comparison = aTime - bTime;
-      } else if (sortField === 'reviewCategory') {
-        const rankA = REVIEW_CATEGORY_META[a.reviewCategory]?.rank ?? 9;
-        const rankB = REVIEW_CATEGORY_META[b.reviewCategory]?.rank ?? 9;
-        comparison = rankA - rankB;
-      }
-      return sortDir === 'asc' ? comparison : -comparison;
+      const aDone = a.reviewStatus === 'Completed' ? 1 : 0;
+      const bDone = b.reviewStatus === 'Completed' ? 1 : 0;
+      if (aDone !== bDone) return aDone - bDone;
+
+      const aMeta = getPriorityMeta(a.clinicalPriority);
+      const bMeta = getPriorityMeta(b.clinicalPriority);
+      const aTier = aMeta.rank === 1 ? 1 : aMeta.rank === 0 ? 2 : aMeta.rank + 1;
+      const bTier = bMeta.rank === 1 ? 1 : bMeta.rank === 0 ? 2 : bMeta.rank + 1;
+      if (aTier !== bTier) return aTier - bTier;
+
+      return new Date(a.arrivalTime).getTime() - new Date(b.arrivalTime).getTime();
     });
 
     return list;
-  }, [patients, search, filters, sortField, sortDir, preferences.reassessIntervals]);
+  }, [patients, search, activeFilter, preferences.reassessIntervals]);
 
   const totalPages = Math.max(1, Math.ceil(filteredAndSorted.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -111,29 +114,13 @@ export default function PatientQueuePage() {
     safePage * PAGE_SIZE
   );
 
-  const handleSort = (field) => {
-    if (sortField === field) {
-      setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
-    } else {
-      setSortField(field);
-      setSortDir('asc');
-    }
-    setPage(1);
-  };
-
-  const resetFilters = () => {
-    setSearch('');
-    setFilters({ category: 'ALL', reassessment: 'ALL', missingOnly: false, staff: 'ALL' });
-    setPage(1);
-  };
-
   return (
     <div>
       <div className="page-header">
         <div>
           <h2 className="page-title">Patient Queue</h2>
           <p className="page-description">
-            Showing {filteredAndSorted.length} of {patients.length} active patients.
+            Ordered strictly by staff-assigned clinical priority and arrival time.
           </p>
         </div>
 
@@ -145,89 +132,94 @@ export default function PatientQueuePage() {
         </div>
       </div>
 
-      <div className="alert alert--info" style={{ marginBottom: '16px', padding: '10px 14px' }}>
-        <ShieldAlert size={17} style={{ flexShrink: 0, marginTop: '2px' }} />
+      <div className="alert alert--info" style={{ marginBottom: '16px' }}>
+        <ShieldAlert size={18} style={{ flexShrink: 0, marginTop: '2px' }} />
         <span>
-          Staff review categories are workflow labels only. Updating a category requires an audit reason. Missing vital signs or history items are flagged explicitly and never treated as normal.
+          <strong>Staff-Controlled Priority:</strong> Patients awaiting staff priority assignment remain highlighted at the top of the active queue. AI analysis flags support documentation only and never reorder patients.
         </span>
       </div>
 
-      <div className="card" style={{ overflow: 'hidden' }}>
-        <div className="card-header">
-          <div style={{ width: '360px', maxWidth: '100%' }}>
-            <SearchBar
-              value={search}
-              onChange={(val) => {
-                setSearch(val);
-                setPage(1);
-              }}
-              placeholder="Filter by ID, complaint, symptom, or staff..."
-              ariaLabel="Filter patient queue"
-            />
-          </div>
-          <div style={{ fontSize: '0.8125rem', color: 'var(--color-text-secondary)' }} className="tabular-nums">
-            {filteredAndSorted.length} result{filteredAndSorted.length === 1 ? '' : 's'}
-          </div>
-        </div>
+      <div className="card" style={{ marginBottom: '16px' }}>
+        <div className="card-body" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+          <SearchBar
+            value={search}
+            onChange={(val) => {
+              setSearch(val);
+              setPage(1);
+            }}
+            placeholder="Search by Patient ID, name, complaint, or assigned staff..."
+            ariaLabel="Search patient queue"
+          />
 
-        <FilterPanel
-          filters={filters}
-          onChange={(next) => {
-            setFilters(next);
-            setPage(1);
-          }}
-          onReset={resetFilters}
-          staffOptions={staffList}
-        />
-
-        {/* Desktop & Laptop High-Readability Table */}
-        <div className="queue-table-desktop">
-          {dataLoading && patients.length === 0 ? (
-            <LoadingSpinner label="Loading active patient queue..." />
-          ) : (
-            <PatientTable
-              patients={paginatedPatients}
-              sortField={sortField}
-              sortDir={sortDir}
-              onSort={handleSort}
-              page={safePage}
-              totalPages={totalPages}
-              onPageChange={setPage}
-              onEditCategory={(p) => setEditingPatient(p)}
-              reassessIntervals={preferences.reassessIntervals}
-              density={preferences.tableDensity}
-              onResetFilters={resetFilters}
-            />
-          )}
-        </div>
-
-        {/* Tablet & Mobile Card Layout */}
-        <div className="queue-cards-mobile" style={{ padding: '14px' }}>
-          {paginatedPatients.length === 0 ? (
-            <div style={{ padding: '24px', textAlign: 'center', color: 'var(--color-text-secondary)' }}>
-              No patients match your current filters.{' '}
-              <button type="button" className="btn btn-outline btn-sm" onClick={resetFilters} style={{ marginLeft: '8px' }}>
-                Reset
+          <div className="filter-pills" role="tablist" aria-label="Queue status filters" style={{ marginBottom: 0 }}>
+            {QUEUE_FILTERS.map((f) => (
+              <button
+                key={f.key}
+                type="button"
+                role="tab"
+                aria-selected={activeFilter === f.key}
+                className={`filter-pill ${activeFilter === f.key ? 'filter-pill--active' : ''}`}
+                onClick={() => {
+                  setActiveFilter(f.key);
+                  setPage(1);
+                }}
+              >
+                {f.label}
               </button>
-            </div>
-          ) : (
-            paginatedPatients.map((patient) => (
-              <PatientCard
-                key={patient.id}
-                patient={patient}
-                reassessIntervals={preferences.reassessIntervals}
-                onEditCategory={(p) => setEditingPatient(p)}
-              />
-            ))
-          )}
+            ))}
+          </div>
         </div>
       </div>
 
+      {dataLoading && patients.length === 0 ? (
+        <div className="card">
+          <LoadingSpinner label="Loading live patient queue..." />
+        </div>
+      ) : (
+        <>
+          <div className="card queue-table-desktop" style={{ overflow: 'hidden' }}>
+            <PatientTable
+              patients={paginatedPatients}
+              page={safePage}
+              totalPages={totalPages}
+              onPageChange={setPage}
+              onEditCategory={setEditingPatient}
+              canAssignPriority={canPrioritise}
+              density={preferences.tableDensity}
+              onResetFilters={() => {
+                setSearch('');
+                setActiveFilter('ALL');
+                setPage(1);
+              }}
+            />
+          </div>
+
+          <div className="queue-cards-mobile">
+            {paginatedPatients.length === 0 ? (
+              <div className="card card-body" style={{ textAlign: 'center', color: 'var(--color-text-secondary)' }}>
+                No patients match this filter.
+              </div>
+            ) : (
+              paginatedPatients.map((patient) => (
+                <PatientCard
+                  key={patient.id}
+                  patient={patient}
+                  reassessIntervals={preferences.reassessIntervals}
+                  onEditCategory={setEditingPatient}
+                  canAssignPriority={canPrioritise}
+                />
+              ))
+            )}
+          </div>
+        </>
+      )}
+
       <CategoryEditModal
         patient={editingPatient}
+        staffList={staffList}
         isOpen={Boolean(editingPatient)}
         onClose={() => setEditingPatient(null)}
-        onSave={updateReviewCategory}
+        onSave={assignClinicalPriority}
       />
     </div>
   );

@@ -5,6 +5,7 @@ from backend.app.database import get_db
 from backend.app.models.user import Staff
 from backend.app.schemas.patient_schema import PatientResponse
 from backend.app.schemas.vital_schema import (
+    ClinicalPriorityAssignRequest,
     ReassessmentCreate,
     ReassessmentResponse,
     ReviewCategoryUpdateRequest,
@@ -25,6 +26,32 @@ CLINICAL_STAFF_ROLES = (
     StaffRole.DOCTOR,
     StaffRole.NURSE,
 )
+PRIORITY_AUTHORISED_ROLES = (
+    StaffRole.ADMINISTRATOR,
+    StaffRole.DOCTOR,
+)
+
+
+@router.put(
+    "/{patient_id}/priority",
+    response_model=PatientResponse,
+    summary="Assign or confirm staff-controlled clinical priority per institutional triage protocol (Doctor / Administrator only)",
+)
+def assign_clinical_priority(
+    patient_id: str,
+    payload: ClinicalPriorityAssignRequest,
+    request: Request,
+    current_staff: Staff = Depends(require_roles(*PRIORITY_AUTHORISED_ROLES)),
+    db: Session = Depends(get_db),
+):
+    client_ip = request.client.host if request.client else None
+    return queue_service.assign_clinical_priority(
+        db,
+        patient_identifier=patient_id,
+        payload=payload,
+        actor=current_staff,
+        ip_address=client_ip,
+    )
 
 
 @router.put(

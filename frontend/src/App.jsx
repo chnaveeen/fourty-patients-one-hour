@@ -14,6 +14,7 @@ import Sidebar from './components/Sidebar';
 import ToastContainer from './components/ToastContainer';
 import { AppProvider } from './context/AppContext';
 import { useApp } from './hooks/useApp';
+import AIAnalysisPage from './pages/AIAnalysisPage';
 import AuditLogsPage from './pages/AuditLogsPage';
 import DashboardPage from './pages/DashboardPage';
 import LoginPage from './pages/LoginPage';
@@ -30,31 +31,37 @@ function getPageHeaderMeta(pathname) {
   if (pathname === '/') {
     return {
       title: 'Dashboard',
-      subtitle: 'Casualty operations command centre',
+      subtitle: 'Live clinical operations overview',
     };
   }
   if (pathname.startsWith('/queue')) {
     return {
       title: 'Patient Queue',
-      subtitle: 'Active arrivals, workflow review labels, and missing field flags',
+      subtitle: 'Staff-assigned priority and active assessments',
     };
   }
   if (pathname.startsWith('/register')) {
     return {
       title: 'Register Patient',
-      subtitle: 'Structured intake & rapid partial registration',
+      subtitle: 'Quick intake and automatic AI analysis',
     };
   }
-  if (pathname.startsWith('/monitoring')) {
+  if (pathname.startsWith('/records') || pathname.startsWith('/monitoring')) {
     return {
-      title: 'Patient Monitoring',
-      subtitle: 'Reassessment timers & baseline vital sign completeness',
+      title: 'Patient Records',
+      subtitle: 'Active patient records, vital signs, and observations',
+    };
+  }
+  if (pathname.startsWith('/ai-analysis')) {
+    return {
+      title: 'AI Patient Analysis',
+      subtitle: 'Automatic background summaries and missing information flags',
     };
   }
   if (pathname.startsWith('/patients/')) {
     return {
       title: 'Patient Details',
-      subtitle: 'Clinical intake record, vital signs, and Gemini Assistant',
+      subtitle: 'Clinical record, AI analysis, and priority assignment',
     };
   }
   if (pathname.startsWith('/notifications')) {
@@ -162,7 +169,9 @@ function AppShell() {
             <Route path="/" element={<DashboardPage />} />
             <Route path="/queue" element={<PatientQueuePage />} />
             <Route path="/register" element={<RegisterPatientPage />} />
-            <Route path="/monitoring" element={<PatientMonitoringPage />} />
+            <Route path="/records" element={<PatientMonitoringPage />} />
+            <Route path="/monitoring" element={<Navigate to="/records" replace />} />
+            <Route path="/ai-analysis" element={<AIAnalysisPage />} />
             <Route path="/patients/:id" element={<PatientDetailsPage />} />
             <Route path="/notifications" element={<NotificationsPage />} />
             <Route path="/staff" element={<StaffManagementPage />} />

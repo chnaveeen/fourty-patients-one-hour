@@ -1,26 +1,31 @@
 from datetime import datetime, timezone
 import json
 import logging
+import threading
 import time
 from typing import Any
+from fastapi import BackgroundTasks
 from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
 import httpx
 import httpx2
 import requests
-from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session, sessionmaker
 
 from backend.app.config import get_settings
 from backend.app.dependencies import DomainError
 from backend.app.models.ai_summary import AISummary
+from backend.app.models.patient import Patient
 from backend.app.models.user import Staff
+from backend.app.models.vital_sign import VitalSign
 from backend.app.safety.missing_data import compute_missing_patient_fields
 from backend.app.safety.protocol_adapter import (
     AI_SAFETY_DISCLAIMER,
     merge_missing_information,
     redact_identifiable_fields,
+    sanitize_analysis_items,
     sanitize_structured_extraction,
 )
 from backend.app.services.audit_service import record_audit_event
@@ -28,18 +33,31 @@ from backend.app.services.patient_service import get_patient_by_identifier
 
 logger = logging.getLogger("forty_patients_api.gemini")
 
+_IN_FLIGHT_LOCK = threading.Lock()
+_IN_FLIGHT_PATIENTS: set[int] = set()
+
+AI_TEMPORARY_UNAVAILABLE_MSG = (
+    "AI analysis is temporarily unavailable. Staff can continue patient assessment."
+)
+
 INTAKE_SYSTEM_INSTRUCTION = (
     "You are a hospital administrative intake documentation assistant. "
-    "Summarise ONLY the documented patient information provided. "
+    "Analyse ONLY the de-identified documented patient information provided. "
     "STRICT SAFETY RULES: "
     "1. Do NOT diagnose conditions or suggest differential diagnoses. "
     "2. Do NOT prescribe or recommend medications or clinical treatments. "
     "3. Do NOT assign clinical urgency, triage priority, or queue ordering. "
     "4. Do NOT treat missing or unassessed information as normal; explicitly list missing details. "
-    "Return valid JSON only with keys: summary_text (string), "
+    "5. Do NOT invent information. Every AI observation requires qualified staff verification. "
+    "Return valid JSON only with keys: "
+    "summary_text (string), "
+    "documented_facts (array of short strings strictly from recorded intake/vitals fields), "
+    "patient_reported_info (array of short strings explicitly reported by patient/carer), "
+    "missing_information (array of short strings), "
+    "unclear_or_contradictory (array of short strings highlighting vague or conflicting notes), "
+    "ai_flags (array of short neutral strings noting documented findings that may warrant prompt clinical review, never diagnoses or triage levels), "
     "structured_extraction (object with keys: documented_symptoms, onset_and_duration, "
-    "documented_history, documented_allergies, documented_medications, additional_context), "
-    "and missing_information (array of short strings)."
+    "documented_history, documented_allergies, documented_medications, additional_context)."
 )
 
 TRANSLATION_SYSTEM_INSTRUCTION = (
@@ -60,7 +78,10 @@ def get_genai_client() -> genai.Client:
             code="AI_NOT_CONFIGURED",
             message="Gemini AI integration is not configured on this server.",
         )
-    return genai.Client(api_key=settings.gemini_api_key.strip())
+    return genai.Client(
+        api_key=settings.gemini_api_key.strip(),
+        http_options=types.HttpOptions(timeout=15000),
+    )
 
 
 def _map_genai_exception(exc: Exception, operation: str) -> DomainError:
@@ -120,7 +141,7 @@ def _map_genai_exception(exc: Exception, operation: str) -> DomainError:
 
 
 def _call_generate_content(client: Any, *, model: str, contents: str, config: Any) -> Any:
-    """Invoke Gemini generate_content with brief retry on transient 503 ServerError."""
+    """Invoke Gemini generate_content with bounded retry on transient 503 ServerError."""
     max_attempts = 3
     for attempt in range(1, max_attempts + 1):
         try:
@@ -182,26 +203,57 @@ def generate_intake_summary(
     patient = get_patient_by_identifier(db, patient_identifier, include_archived=False)
     deterministic_missing = compute_missing_patient_fields(patient)
 
-    deidentified_notes = redact_identifiable_fields(raw_notes, patient)
+    latest_vital = db.scalar(
+        select(VitalSign)
+        .where(VitalSign.patient_id == patient.id)
+        .order_by(VitalSign.recorded_at.desc(), VitalSign.id.desc())
+        .limit(1)
+    )
+
+    combined_notes = raw_notes
+    if not combined_notes and patient.additional_observations:
+        combined_notes = patient.additional_observations
+    deidentified_notes = redact_identifiable_fields(combined_notes, patient)
+    deidentified_complaint = redact_identifiable_fields(patient.chief_complaint, patient) or patient.chief_complaint
+    deidentified_history = redact_identifiable_fields(patient.medical_history, patient)
+
+    vitals_context = None
+    if latest_vital is not None:
+        vitals_context = {
+            "heart_rate": latest_vital.heart_rate,
+            "systolic_bp": latest_vital.systolic_bp,
+            "diastolic_bp": latest_vital.diastolic_bp,
+            "respiratory_rate": latest_vital.respiratory_rate,
+            "spo2": latest_vital.spo2,
+            "temperature": latest_vital.temperature,
+            "pain_score": latest_vital.pain_score,
+            "consciousness": latest_vital.consciousness,
+            "flagged_parameters": latest_vital.flagged_parameters or [],
+            "missing_parameters": latest_vital.missing_parameters or [],
+        }
+
     intake_context = {
         "patient_code": patient.patient_code,
         "age": patient.age if patient.age is not None else "NOT RECORDED",
         "sex": patient.sex or "NOT RECORDED",
-        "chief_complaint": patient.chief_complaint,
+        "chief_complaint": deidentified_complaint,
+        "onset_and_duration": patient.onset_duration or "NOT RECORDED",
         "symptoms": patient.symptoms or [],
-        "medical_history": patient.medical_history or "NOT RECORDED",
+        "medical_history": deidentified_history or "NOT RECORDED",
         "allergy_status": patient.allergy_status,
         "allergies": patient.allergies or [],
         "medication_status": patient.medication_status,
         "current_medications": patient.current_medications or [],
+        "latest_vitals": vitals_context or "NOT RECORDED",
         "source_language": source_language,
         "additional_intake_notes": deidentified_notes,
         "known_missing_fields": deterministic_missing,
     }
 
     prompt = (
-        "Summarise and extract documented intake facts from the following patient intake payload. "
-        "Do not infer unrecorded values as normal.\n\n"
+        "Analyse and extract documented intake facts from the following de-identified patient intake payload. "
+        "Distinguish documented_facts, patient_reported_info, missing_information, unclear_or_contradictory, and ai_flags. "
+        "Do not infer unrecorded values as normal and never assign clinical priority or diagnosis.\n\n"
         f"{json.dumps(intake_context, ensure_ascii=False)}"
     )
 
@@ -225,6 +277,9 @@ def generate_intake_summary(
 
     parsed = _extract_json_payload(getattr(response, "text", "") or "")
     sanitized_extraction = sanitize_structured_extraction(parsed.get("structured_extraction"))
+    if not sanitized_extraction.get("onset_and_duration") and patient.onset_duration:
+        sanitized_extraction["onset_and_duration"] = patient.onset_duration
+
     merged_missing = merge_missing_information(
         deterministic_missing,
         parsed.get("missing_information")
@@ -232,36 +287,79 @@ def generate_intake_summary(
         else None,
     )
 
+    documented_facts = sanitize_analysis_items(parsed.get("documented_facts"))
+    if not documented_facts:
+        if patient.age is not None:
+            documented_facts.append(f"Age recorded: {patient.age} years")
+        if patient.sex:
+            documented_facts.append(f"Sex recorded: {patient.sex}")
+        if patient.medical_history:
+            documented_facts.append(f"Medical history: {deidentified_history}")
+        if latest_vital is not None and latest_vital.flagged_parameters:
+            documented_facts.append(
+                f"Flagged observation parameters: {', '.join(latest_vital.flagged_parameters)}"
+            )
+
+    patient_reported_info = sanitize_analysis_items(parsed.get("patient_reported_info"))
+    if not patient_reported_info and patient.chief_complaint:
+        patient_reported_info.append(f"Presenting complaint: {deidentified_complaint}")
+        if patient.symptoms:
+            patient_reported_info.append(f"Reported symptoms: {', '.join(patient.symptoms)}")
+
+    unclear_or_contradictory = sanitize_analysis_items(parsed.get("unclear_or_contradictory"))
+    ai_flags = sanitize_analysis_items(parsed.get("ai_flags"))
+    if latest_vital is not None and latest_vital.flagged_parameters:
+        for param in latest_vital.flagged_parameters:
+            flag_text = f"Vital parameter outside reference range: {param} (staff verification required)"
+            if flag_text not in ai_flags:
+                ai_flags.append(flag_text)
+
+    prev_max_ver = db.scalar(
+        select(func.max(AISummary.version_number)).where(AISummary.patient_id == patient.id)
+    ) or 0
+
     summary = AISummary(
         patient_id=patient.id,
         summary_text=str(parsed["summary_text"]).strip(),
         structured_extraction=sanitized_extraction,
+        documented_facts=documented_facts,
+        patient_reported_info=patient_reported_info,
         missing_information=merged_missing,
+        unclear_or_contradictory=unclear_or_contradictory,
+        ai_flags=ai_flags,
         source_language=source_language.strip() or "en",
         model_name=settings.gemini_model,
         safety_disclaimer=AI_SAFETY_DISCLAIMER,
+        job_status="Completed",
+        error_message=None,
+        version_number=prev_max_ver + 1,
         status="draft",
         is_approved=False,
-        created_by_staff_id=actor.id,
+        created_by_staff_id=actor.id if actor else None,
     )
     db.add(summary)
+    patient.ai_status = "Completed"
+    patient.ai_flags = ai_flags
     db.flush()
 
     record_audit_event(
         db,
         event_type="AI_SUMMARY_GENERATED",
         target_type="ai_summary",
-        staff_id=actor.id,
-        actor_username=actor.username,
-        actor_role=actor.role,
+        staff_id=actor.id if actor else None,
+        actor_username=actor.username if actor else "system",
+        actor_role=actor.role if actor else "System",
         target_id=str(summary.id),
         patient_id=patient.id,
         details={
             "patient_code": patient.patient_code,
             "model_name": summary.model_name,
             "status": summary.status,
+            "job_status": "Completed",
+            "version_number": summary.version_number,
             "is_approved": summary.is_approved,
             "missing_count": len(merged_missing),
+            "flags_count": len(ai_flags),
         },
         ip_address=ip_address,
         commit=False,
@@ -270,6 +368,195 @@ def generate_intake_summary(
     db.commit()
     db.refresh(summary)
     return summary
+
+
+def _run_background_ai_job(
+    *,
+    bind_engine: Any,
+    patient_id: int,
+    actor_id: int | None,
+    trigger_reason: str,
+    ip_address: str | None = None,
+) -> None:
+    """Execute automatic background Gemini intake analysis safely without blocking workflows."""
+    SessionFactory = sessionmaker(autocommit=False, autoflush=False, bind=bind_engine, future=True)
+    db = SessionFactory()
+    try:
+        patient = db.scalar(select(Patient).where(Patient.id == patient_id, Patient.is_archived.is_(False)))
+        if patient is None:
+            return
+        actor = db.scalar(select(Staff).where(Staff.id == actor_id)) if actor_id else None
+
+        patient.ai_status = "Processing"
+        db.commit()
+
+        generate_intake_summary(
+            db,
+            patient_identifier=patient.patient_code,
+            raw_notes=patient.additional_observations,
+            source_language="en",
+            actor=actor,
+            ip_address=ip_address,
+        )
+    except Exception as exc:
+        db.rollback()
+        err_msg = AI_TEMPORARY_UNAVAILABLE_MSG
+        try:
+            patient = db.scalar(select(Patient).where(Patient.id == patient_id))
+            actor = db.scalar(select(Staff).where(Staff.id == actor_id)) if actor_id else None
+            if patient is not None:
+                patient.ai_status = "Failed"
+                existing_failed = db.scalar(
+                    select(AISummary)
+                    .where(AISummary.patient_id == patient.id, AISummary.job_status == "Failed")
+                    .order_by(AISummary.id.desc())
+                    .limit(1)
+                )
+                prev_max_ver = db.scalar(
+                    select(func.max(AISummary.version_number)).where(AISummary.patient_id == patient.id)
+                ) or 0
+                if existing_failed is not None:
+                    existing_failed.error_message = err_msg
+                    existing_failed.updated_at = datetime.now(timezone.utc)
+                else:
+                    failed_record = AISummary(
+                        patient_id=patient.id,
+                        summary_text=err_msg,
+                        structured_extraction=sanitize_structured_extraction(None),
+                        documented_facts=[],
+                        patient_reported_info=[],
+                        missing_information=compute_missing_patient_fields(patient),
+                        unclear_or_contradictory=[],
+                        ai_flags=[],
+                        source_language="en",
+                        model_name=get_settings().gemini_model,
+                        safety_disclaimer=AI_SAFETY_DISCLAIMER,
+                        job_status="Failed",
+                        error_message=err_msg,
+                        version_number=prev_max_ver + 1,
+                        status="failed",
+                        is_approved=False,
+                        created_by_staff_id=actor.id if actor else None,
+                    )
+                    db.add(failed_record)
+
+                record_audit_event(
+                    db,
+                    event_type="AI_ANALYSIS_FAILED",
+                    target_type="patient",
+                    staff_id=actor.id if actor else None,
+                    actor_username=actor.username if actor else "system",
+                    actor_role=actor.role if actor else "System",
+                    target_id=patient.patient_code,
+                    patient_id=patient.id,
+                    details={"trigger_reason": trigger_reason, "reason": str(exc)[:240]},
+                    ip_address=ip_address,
+                    commit=False,
+                )
+                db.commit()
+        except Exception:
+            logger.exception("Failed persisting AI failure status for patient %s", patient_id)
+    finally:
+        with _IN_FLIGHT_LOCK:
+            _IN_FLIGHT_PATIENTS.discard(patient_id)
+        db.close()
+
+
+def enqueue_background_ai_analysis(
+    db: Session,
+    *,
+    patient: Patient,
+    actor: Staff | None,
+    background_tasks: BackgroundTasks | None,
+    trigger_reason: str = "patient_saved",
+    ip_address: str | None = None,
+) -> bool:
+    """
+    Queue asynchronous Gemini intake analysis on save/update while preventing duplicate concurrent runs.
+    """
+    with _IN_FLIGHT_LOCK:
+        if patient.id in _IN_FLIGHT_PATIENTS:
+            return False
+        _IN_FLIGHT_PATIENTS.add(patient.id)
+
+    try:
+        patient.ai_status = "Pending"
+        db.commit()
+        db.refresh(patient)
+
+        bind_engine = db.get_bind()
+        actor_id = actor.id if actor else None
+
+        if background_tasks is not None:
+            background_tasks.add_task(
+                _run_background_ai_job,
+                bind_engine=bind_engine,
+                patient_id=patient.id,
+                actor_id=actor_id,
+                trigger_reason=trigger_reason,
+                ip_address=ip_address,
+            )
+        else:
+            _run_background_ai_job(
+                bind_engine=bind_engine,
+                patient_id=patient.id,
+                actor_id=actor_id,
+                trigger_reason=trigger_reason,
+                ip_address=ip_address,
+            )
+        return True
+    except Exception:
+        with _IN_FLIGHT_LOCK:
+            _IN_FLIGHT_PATIENTS.discard(patient.id)
+        raise
+
+
+def retry_failed_ai_analysis(
+    db: Session,
+    *,
+    patient_identifier: str,
+    actor: Staff,
+    ip_address: str | None = None,
+    genai_client: Any | None = None,
+) -> AISummary:
+    """
+    Retry Gemini analysis ONLY when the patient's latest analysis failed,
+    preventing duplicate completed records.
+    """
+    patient = get_patient_by_identifier(db, patient_identifier, include_archived=False)
+    if patient.ai_status != "Failed":
+        raise DomainError(
+            status_code=409,
+            code="AI_RETRY_NOT_ALLOWED",
+            message="Retry is only permitted when the previous AI analysis failed.",
+        )
+
+    # Remove the failed placeholder before running a clean retry so no duplicate failed stub lingers
+    failed_stubs = db.scalars(
+        select(AISummary).where(AISummary.patient_id == patient.id, AISummary.job_status == "Failed")
+    ).all()
+    for stub in failed_stubs:
+        db.delete(stub)
+    db.flush()
+
+    try:
+        patient.ai_status = "Processing"
+        db.flush()
+        return generate_intake_summary(
+            db,
+            patient_identifier=patient.patient_code,
+            raw_notes=patient.additional_observations,
+            source_language="en",
+            actor=actor,
+            ip_address=ip_address,
+            genai_client=genai_client,
+        )
+    except Exception:
+        db.rollback()
+        patient = get_patient_by_identifier(db, patient_identifier, include_archived=False)
+        patient.ai_status = "Failed"
+        db.commit()
+        raise
 
 
 def get_ai_summary(db: Session, summary_id: int) -> AISummary:

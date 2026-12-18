@@ -26,7 +26,11 @@ class AISummary(Base):
 
     summary_text: Mapped[str] = mapped_column(Text, nullable=False)
     structured_extraction: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    documented_facts: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    patient_reported_info: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     missing_information: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    unclear_or_contradictory: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    ai_flags: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
 
     source_language: Mapped[str] = mapped_column(String(32), nullable=False, default="en")
     target_language: Mapped[str | None] = mapped_column(String(32), nullable=True)
@@ -35,7 +39,10 @@ class AISummary(Base):
     model_name: Mapped[str] = mapped_column(String(64), nullable=False)
     safety_disclaimer: Mapped[str] = mapped_column(String(500), nullable=False)
 
-    # Editable draft & explicit staff approval lifecycle
+    # Background analysis job lifecycle + editable draft & explicit staff approval
+    job_status: Mapped[str] = mapped_column(String(32), nullable=False, default="Completed", index=True)
+    error_message: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    version_number: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="draft", index=True)
     is_approved: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
 

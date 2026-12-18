@@ -10,6 +10,42 @@ INSTITUTIONAL_REASSESSMENT_PROTOCOLS: dict[str, int] = {
     "Routine review": 60,
 }
 
+# Configurable institutional clinical triage priority protocol categories (staff-assigned only).
+INSTITUTIONAL_PRIORITY_PROTOCOLS: list[dict[str, Any]] = [
+    {
+        "level": "Priority 1 - Immediate",
+        "rank": 1,
+        "reassessment_minutes": 15,
+        "review_category": "Immediate review",
+        "description": "Immediate bedside clinician assessment per institutional protocol.",
+    },
+    {
+        "level": "Priority 2 - Urgent",
+        "rank": 2,
+        "reassessment_minutes": 30,
+        "review_category": "Urgent review",
+        "description": "Prompt staff evaluation within approved urgent window.",
+    },
+    {
+        "level": "Priority 3 - Semi-Urgent",
+        "rank": 3,
+        "reassessment_minutes": 45,
+        "review_category": "Needs review",
+        "description": "Timely structured assessment and vital observation tracking.",
+    },
+    {
+        "level": "Priority 4 - Standard",
+        "rank": 4,
+        "reassessment_minutes": 60,
+        "review_category": "Routine review",
+        "description": "Standard casualty workflow review and observation schedule.",
+    },
+]
+
+PRIORITY_TO_CATEGORY: dict[str, str] = {
+    entry["level"]: entry["review_category"] for entry in INSTITUTIONAL_PRIORITY_PROTOCOLS
+}
+
 VITAL_REFERENCE_RANGES: dict[str, tuple[float, float, str]] = {
     "heart_rate": (45, 120, "Heart Rate"),
     "systolic_bp": (90, 160, "Systolic BP"),

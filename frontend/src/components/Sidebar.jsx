@@ -1,15 +1,14 @@
 import { NavLink } from 'react-router-dom';
 import {
-  Activity,
-  Bell,
   ChevronLeft,
   ChevronRight,
   ClipboardList,
   FileClock,
+  FolderHeart,
   LayoutDashboard,
   LogOut,
-  Settings,
   ShieldCheck,
+  Sparkles,
   UserCheck,
   UserPlus,
   X,
@@ -21,11 +20,10 @@ const NAV_ITEMS = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
   { to: '/queue', label: 'Patient Queue', icon: ClipboardList },
   { to: '/register', label: 'Register Patient', icon: UserPlus },
-  { to: '/monitoring', label: 'Patient Monitoring', icon: Activity },
-  { to: '/notifications', label: 'Notifications', icon: Bell, showUnread: true },
+  { to: '/records', label: 'Patient Records', icon: FolderHeart },
+  { to: '/ai-analysis', label: 'AI Patient Analysis', icon: Sparkles },
   { to: '/staff', label: 'Staff Management', icon: UserCheck, check: canViewStaff },
   { to: '/audit-logs', label: 'Audit Logs', icon: FileClock, check: canViewAuditLogs },
-  { to: '/settings', label: 'Settings', icon: Settings },
 ];
 
 export default function Sidebar({
@@ -35,7 +33,7 @@ export default function Sidebar({
   onCloseMobile,
   onRequestLogout,
 }) {
-  const { currentUser, unreadNotificationsCount } = useApp();
+  const { currentUser } = useApp();
 
   const visibleNavItems = NAV_ITEMS.filter(
     (item) => !item.check || item.check(currentUser?.role)
@@ -109,18 +107,6 @@ export default function Sidebar({
               >
                 <Icon size={18} aria-hidden="true" style={{ flexShrink: 0 }} />
                 {!collapsed && <span>{item.label}</span>}
-                {item.showUnread && unreadNotificationsCount > 0 && (
-                  <span
-                    className="sidebar-link-badge tabular-nums"
-                    style={
-                      collapsed
-                        ? { position: 'absolute', top: '6px', right: '8px', minWidth: '17px', height: '17px', fontSize: '0.65rem' }
-                        : undefined
-                    }
-                  >
-                    {unreadNotificationsCount}
-                  </span>
-                )}
               </NavLink>
             );
           })}
