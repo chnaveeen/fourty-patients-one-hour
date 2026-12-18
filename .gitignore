@@ -1,0 +1,21 @@
+# Environment secrets (never commit .env files)
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+backend/venv/
+
+# Local development & test SQLite databases
+*.db
+*.sqlite
+*.sqlite3
+
+# Frontend build outputs
+frontend/dist/
+frontend/node_modules/
