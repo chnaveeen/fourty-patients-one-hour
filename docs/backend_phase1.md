@@ -66,7 +66,9 @@ Interactive API documentation:
 
 ---
 
-## 5. Phase 1 API Endpoints
+## 5. Phase 1 & Phase 2 API Endpoints
+
+> **Phase 2 Security Note:** Except for `/api/v1/health` and `/api/v1/auth/login`, all patient, staff, and audit endpoints now require a valid `Authorization: Bearer <token>` JWT header and are enforced by role-based access control. See `docs/backend_phase2.md` for full auth & RBAC details.
 
 | Method | Path | Description |
 | :--- | :--- | :--- |

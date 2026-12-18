@@ -22,6 +22,7 @@ import {
   YAxis,
 } from 'recharts';
 import CategoryEditModal from '../components/CategoryEditModal';
+import LoadingSpinner from '../components/LoadingSpinner';
 import NotificationPanel from '../components/NotificationPanel';
 import PriorityBadge from '../components/PriorityBadge';
 import StatCard from '../components/StatCard';
@@ -35,15 +36,18 @@ import {
   getMissingPatientFields,
   getReassessmentStatus,
 } from '../utils/clinicalHelpers';
+import { canViewAuditLogs } from '../utils/permissions';
 
 export default function DashboardPage() {
   const {
+    currentUser,
     patients,
     metrics,
     arrivalStats,
     notifications,
     auditLogs,
     preferences,
+    dataLoading,
     acknowledgeNotification,
     acknowledgeAllNotifications,
     updateReviewCategory,
@@ -104,9 +108,15 @@ export default function DashboardPage() {
       <div className="alert alert--info" style={{ marginBottom: '20px', padding: '10px 16px' }}>
         <ShieldAlert size={17} style={{ flexShrink: 0, marginTop: '2px' }} />
         <span>
-          <strong>Workflow Notice:</strong> Review categories (Immediate, Urgent, Routine, Needs review) are operational workflow labels for staff coordination, not clinically validated triage classifications. All figures below reflect live synthetic demonstration state.
+          <strong>Workflow Notice:</strong> Review categories (Immediate, Urgent, Routine, Needs review) are operational workflow labels for staff coordination, not clinically validated triage classifications.
         </span>
       </div>
+
+      {dataLoading && patients.length === 0 ? (
+        <div className="card" style={{ marginBottom: '20px' }}>
+          <LoadingSpinner label="Loading live patient and staff metrics..." />
+        </div>
+      ) : null}
 
       {/* 6 KPI Stat Cards */}
       <section className="kpi-grid" aria-label="Operational summary metrics">
@@ -318,12 +328,12 @@ export default function DashboardPage() {
         <section className="card">
           <div className="card-header">
             <div>
-              <h3 className="card-title">Patient Arrival Statistics (60-Minute Surge Window)</h3>
+              <h3 className="card-title">Patient Arrival Trends</h3>
               <p className="card-subtitle">
-                Synthetic 10-minute arrival distribution by initial workflow review category
+                10-minute arrival distribution by initial staff review category
               </p>
             </div>
-            <span className="badge badge--neutral">40 Patients / Hour Model</span>
+            <span className="badge badge--neutral">Hourly Overview</span>
           </div>
           <div className="card-body">
             <div style={{ width: '100%', height: 260 }}>
@@ -414,52 +424,103 @@ export default function DashboardPage() {
           </div>
         </section>
 
-        <section className="card">
-          <div className="card-header">
-            <div>
-              <h3 className="card-title">Latest Activity</h3>
-              <p className="card-subtitle">Recent immutable audit events</p>
-            </div>
-            <Link to="/audit-logs" className="btn btn-ghost btn-sm">
-              Full audit log <ArrowRight size={14} />
-            </Link>
-          </div>
-          <div>
-            {auditLogs.slice(0, 5).map((log) => (
-              <div
-                key={log.id}
-                style={{
-                  padding: '12px 18px',
-                  borderBottom: '1px solid var(--color-border)',
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  gap: '12px',
-                }}
-              >
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ fontSize: '0.84rem', fontWeight: 600, color: 'var(--color-primary)' }}>
-                    {log.action}{' '}
-                    {log.patientId && (
-                      <Link
-                        to={`/patients/${log.patientId}`}
-                        className="tabular-nums"
-                        style={{ color: 'var(--color-secondary)' }}
-                      >
-                        ({log.patientId})
-                      </Link>
-                    )}
-                  </div>
-                  <div style={{ fontSize: '0.78rem', color: 'var(--color-text-secondary)', marginTop: '2px' }}>
-                    {log.staffMember} · {log.reason}
-                  </div>
-                </div>
-                <div className="tabular-nums" style={{ fontSize: '0.75rem', color: 'var(--color-text-secondary)', whiteSpace: 'nowrap' }}>
-                  {formatDateTimeShort(log.timestamp)}
-                </div>
+        {canViewAuditLogs(currentUser?.role) ? (
+          <section className="card">
+            <div className="card-header">
+              <div>
+                <h3 className="card-title">Latest Administrative Activity</h3>
+                <p className="card-subtitle">Recent system and record audit events</p>
               </div>
-            ))}
-          </div>
-        </section>
+              <Link to="/audit-logs" className="btn btn-ghost btn-sm">
+                Full audit log <ArrowRight size={14} />
+              </Link>
+            </div>
+            <div>
+              {auditLogs.slice(0, 5).map((log) => (
+                <div
+                  key={log.id}
+                  style={{
+                    padding: '12px 18px',
+                    borderBottom: '1px solid var(--color-border)',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    gap: '12px',
+                  }}
+                >
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: '0.84rem', fontWeight: 600, color: 'var(--color-primary)' }}>
+                      {log.action}{' '}
+                      {log.patientId && log.patientId.startsWith('PT-') && (
+                        <Link
+                          to={`/patients/${log.patientId}`}
+                          className="tabular-nums"
+                          style={{ color: 'var(--color-secondary)' }}
+                        >
+                          ({log.patientId})
+                        </Link>
+                      )}
+                    </div>
+                    <div style={{ fontSize: '0.78rem', color: 'var(--color-text-secondary)', marginTop: '2px' }}>
+                      {log.staffMember} · {log.reason}
+                    </div>
+                  </div>
+                  <div className="tabular-nums" style={{ fontSize: '0.75rem', color: 'var(--color-text-secondary)', whiteSpace: 'nowrap' }}>
+                    {formatDateTimeShort(log.timestamp)}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        ) : (
+          <section className="card">
+            <div className="card-header">
+              <div>
+                <h3 className="card-title">Incomplete Intake Alerts</h3>
+                <p className="card-subtitle">Patients missing baseline information requiring follow-up</p>
+              </div>
+              <Link to="/queue?missing=1" className="btn btn-ghost btn-sm">
+                Review all <ArrowRight size={14} />
+              </Link>
+            </div>
+            <div>
+              {patients
+                .filter((p) => getMissingPatientFields(p).length > 0)
+                .slice(0, 5)
+                .map((p) => {
+                  const missing = getMissingPatientFields(p);
+                  return (
+                    <div
+                      key={p.id}
+                      style={{
+                        padding: '12px 18px',
+                        borderBottom: '1px solid var(--color-border)',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        gap: '12px',
+                      }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <Link
+                          to={`/patients/${p.id}`}
+                          className="tabular-nums"
+                          style={{ fontWeight: 700, fontSize: '0.84rem', color: 'var(--color-primary)' }}
+                        >
+                          {p.id}
+                        </Link>
+                        <div style={{ fontSize: '0.78rem', color: 'var(--color-text-secondary)', marginTop: '2px' }}>
+                          {missing.slice(0, 3).join(', ')}
+                          {missing.length > 3 ? ` (+${missing.length - 3} more)` : ''}
+                        </div>
+                      </div>
+                      <Link to={`/patients/${p.id}`} className="btn btn-outline btn-sm">
+                        Update
+                      </Link>
+                    </div>
+                  );
+                })}
+            </div>
+          </section>
+        )}
       </div>
 
       <CategoryEditModal

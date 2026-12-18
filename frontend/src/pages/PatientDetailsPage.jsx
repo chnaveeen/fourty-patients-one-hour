@@ -1,8 +1,9 @@
-import { useMemo, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { useEffect, useMemo, useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   Activity,
   AlertTriangle,
+  Archive,
   ArrowLeft,
   CheckCircle2,
   ClipboardList,
@@ -17,6 +18,8 @@ import AISummaryPanel from '../components/AISummaryPanel';
 import AuditTable from '../components/AuditTable';
 import CategoryEditModal from '../components/CategoryEditModal';
 import EmptyState from '../components/EmptyState';
+import LoadingSpinner from '../components/LoadingSpinner';
+import Modal from '../components/Modal';
 import PriorityBadge from '../components/PriorityBadge';
 import VitalSignsCard from '../components/VitalSignsCard';
 import VitalTrendsChart from '../components/VitalTrendsChart';
@@ -28,14 +31,15 @@ import {
   getMissingPatientFields,
   getReassessmentStatus,
 } from '../utils/clinicalHelpers';
+import { canArchivePatient, canViewAuditLogs } from '../utils/permissions';
 
 const TABS = [
   { id: 'overview', label: 'Overview', icon: ClipboardList },
   { id: 'vitals', label: 'Vital signs', icon: Activity },
   { id: 'history', label: 'Medical history', icon: FileText },
-  { id: 'ai', label: 'AI summary', icon: Sparkles },
+  { id: 'ai', label: 'Gemini Assistant', icon: Sparkles },
   { id: 'reassessment', label: 'Reassessment', icon: Clock },
-  { id: 'audit', label: 'Audit history', icon: History },
+  { id: 'audit', label: 'Audit history', icon: History, adminOnly: true },
 ];
 
 const EMPTY_VITAL_FORM = {
@@ -52,24 +56,56 @@ const EMPTY_VITAL_FORM = {
 
 export default function PatientDetailsPage() {
   const { id } = useParams();
+  const navigate = useNavigate();
   const {
+    currentUser,
     patients,
     staffList,
     auditLogs,
     preferences,
+    fetchPatientDetails,
+    updatePatientRecord,
     updateReviewCategory,
     assignPatientStaff,
+    archivePatient,
     addVitalSigns,
     addReassessment,
-    generateDemoAISummary,
-    confirmAISummaryReview,
-    addToast,
+    generatePatientAISummary,
+    editAISummary,
+    translateAISummary,
+    approveAISummary,
   } = useApp();
 
-  const patient = patients.find((p) => p.id === id);
+  const patient = patients.find((p) => p.id === id || String(p.numericId) === String(id));
 
+  const [loadingPatient, setLoadingPatient] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const [activeTab, setActiveTab] = useState('overview');
   const [editCategoryOpen, setEditCategoryOpen] = useState(false);
+
+  // Edit Patient Record Modal State
+  const [editRecordOpen, setEditRecordOpen] = useState(false);
+  const [editForm, setEditForm] = useState({
+    full_name: '',
+    age: '',
+    sex: '',
+    contact_info: '',
+    chief_complaint: '',
+    symptoms: '',
+    medical_history: '',
+    allergy_status: 'not_assessed',
+    allergies: '',
+    medication_status: 'not_assessed',
+    current_medications: '',
+  });
+  const [editError, setEditError] = useState('');
+  const [savingRecord, setSavingRecord] = useState(false);
+
+  // Archive Modal State (Administrator / Doctor only)
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [archiveReason, setArchiveReason] = useState('');
+  const [archiveError, setArchiveError] = useState('');
+  const [archiving, setArchiving] = useState(false);
 
   // Vital Signs Entry Form State
   const [vitalForm, setVitalForm] = useState(EMPTY_VITAL_FORM);
@@ -81,19 +117,44 @@ export default function PatientDetailsPage() {
   const [reassessNotes, setReassessNotes] = useState('');
   const [reassessError, setReassessError] = useState('');
 
+  useEffect(() => {
+    let active = true;
+    setLoadingPatient(true);
+    setLoadError('');
+    fetchPatientDetails(id)
+      .catch((err) => {
+        if (active) {
+          setLoadError(err?.response?.data?.error?.message || `Patient ${id} could not be loaded.`);
+        }
+      })
+      .finally(() => {
+        if (active) setLoadingPatient(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [id, fetchPatientDetails]);
+
   const patientAudits = useMemo(
-    () => auditLogs.filter((l) => l.patientId === id),
-    [auditLogs, id]
+    () =>
+      auditLogs.filter(
+        (l) => l.patientId === id || (patient && l.patientId === patient.id)
+      ),
+    [auditLogs, id, patient]
   );
+
+  if (loadingPatient && !patient) {
+    return <LoadingSpinner label={`Loading patient chart ${id}...`} />;
+  }
 
   if (!patient) {
     return (
       <div className="card">
         <EmptyState
           title={`Patient ${id} not found`}
-          description="This identifier is not present in the active demonstration dataset."
+          description={loadError || 'This identifier is not present or has been archived.'}
           actionLabel="Return to Patient Queue"
-          onAction={() => window.history.back()}
+          onAction={() => navigate('/queue')}
         />
       </div>
     );
@@ -107,7 +168,95 @@ export default function PatientDetailsPage() {
     preferences.reassessIntervals
   );
 
-  const handleVitalSubmit = (e) => {
+  const openEditRecordModal = () => {
+    setEditForm({
+      full_name: patient.displayName || '',
+      age: patient.age !== null && patient.age !== undefined ? String(patient.age) : '',
+      sex: patient.sex || '',
+      contact_info: patient.contactInfo || '',
+      chief_complaint: patient.chiefComplaint || '',
+      symptoms: (patient.symptoms || []).join(', '),
+      medical_history: patient.medicalHistory || '',
+      allergy_status: patient.allergyStatus || 'not_assessed',
+      allergies: (patient.allergies || []).join(', '),
+      medication_status: patient.medicationStatus || 'not_assessed',
+      current_medications: (patient.medications || []).join(', '),
+    });
+    setEditError('');
+    setEditRecordOpen(true);
+  };
+
+  const handleSaveRecordEdit = async (e) => {
+    e.preventDefault();
+    if (!editForm.full_name.trim() || !editForm.chief_complaint.trim()) {
+      setEditError('Full name and chief complaint are required.');
+      return;
+    }
+    const parsedAllergies = editForm.allergies
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const parsedMeds = editForm.current_medications
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    if (editForm.allergy_status === 'recorded' && parsedAllergies.length === 0) {
+      setEditError('Specify allergies or change allergy status.');
+      return;
+    }
+    if (editForm.medication_status === 'recorded' && parsedMeds.length === 0) {
+      setEditError('Specify medications or change medication status.');
+      return;
+    }
+
+    setEditError('');
+    setSavingRecord(true);
+    try {
+      await updatePatientRecord(patient.id, {
+        full_name: editForm.full_name.trim(),
+        age: editForm.age !== '' ? Number(editForm.age) : null,
+        sex: editForm.sex || null,
+        contact_info: editForm.contact_info.trim() || null,
+        chief_complaint: editForm.chief_complaint.trim(),
+        symptoms: editForm.symptoms
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+        medical_history: editForm.medical_history.trim() || null,
+        allergy_status: editForm.allergy_status,
+        allergies: editForm.allergy_status === 'recorded' ? parsedAllergies : [],
+        medication_status: editForm.medication_status,
+        current_medications: editForm.medication_status === 'recorded' ? parsedMeds : [],
+      });
+      setEditRecordOpen(false);
+    } catch (err) {
+      setEditError(err.message || 'Failed to update patient record.');
+    } finally {
+      setSavingRecord(false);
+    }
+  };
+
+  const handleArchiveSubmit = async (e) => {
+    e.preventDefault();
+    if (!archiveReason.trim() || archiveReason.trim().length < 3) {
+      setArchiveError('Enter an operational reason (at least 3 characters) to archive this record.');
+      return;
+    }
+    setArchiveError('');
+    setArchiving(true);
+    try {
+      await archivePatient(patient.id, archiveReason.trim());
+      setArchiveOpen(false);
+      navigate('/queue');
+    } catch (err) {
+      setArchiveError(err.message || 'Failed to archive patient.');
+    } finally {
+      setArchiving(false);
+    }
+  };
+
+  const handleVitalSubmit = async (e) => {
     e.preventDefault();
     const hasValue = [
       vitalForm.heartRate,
@@ -125,21 +274,25 @@ export default function PatientDetailsPage() {
     }
 
     setVitalError('');
-    addVitalSigns(patient.id, vitalForm);
-    setVitalForm(EMPTY_VITAL_FORM);
+    try {
+      await addVitalSigns(patient.id, vitalForm);
+      setVitalForm(EMPTY_VITAL_FORM);
+    } catch (err) {
+      setVitalError(err.message || 'Unable to record vital signs.');
+    }
   };
 
-  const handleReassessSubmit = (e) => {
+  const handleReassessSubmit = async (e) => {
     e.preventDefault();
     if (!reassessNotes.trim()) {
       setReassessError('Please record brief reassessment observation notes.');
       return;
     }
     setReassessError('');
-    addReassessment(patient.id, {
+    await addReassessment(patient.id, {
       outcome: reassessOutcome,
       notes: reassessNotes.trim(),
-      newCategory: reassessCategory || patient.reviewCategory,
+      newCategory: reassessCategory || undefined,
     });
     setReassessNotes('');
     setReassessCategory('');
@@ -167,19 +320,10 @@ export default function PatientDetailsPage() {
                 <h2 className="page-title tabular-nums" style={{ margin: 0 }}>
                   {patient.id}
                 </h2>
-                <PriorityBadge category={patient.reviewCategory} />
-                <span
-                  className={`badge tabular-nums ${
-                    reassessStatus.status === 'overdue'
-                      ? 'badge--danger'
-                      : reassessStatus.status === 'due_soon'
-                        ? 'badge--warning'
-                        : 'badge--neutral'
-                  }`}
-                >
-                  <Clock size={13} />
-                  {reassessStatus.label}
+                <span style={{ fontSize: '0.95rem', fontWeight: 600, color: 'var(--color-text-secondary)' }}>
+                  {patient.displayName}
                 </span>
+                <PriorityBadge category={patient.reviewCategory} />
                 {missingFields.length > 0 && (
                   <span className="badge badge--warning">
                     <AlertTriangle size={13} />
@@ -197,12 +341,12 @@ export default function PatientDetailsPage() {
                 {' · '}
                 {patient.sex || 'Sex not recorded'}
                 {' · '}
-                {patient.arrivalMode} arrival at {formatDateTimeShort(patient.arrivalTime)} ({formatRelativeMinutes(patient.arrivalTime)})
+                Arrived {formatDateTimeShort(patient.arrivalTime)} ({formatRelativeMinutes(patient.arrivalTime)})
               </div>
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-              <div className="form-field" style={{ minWidth: '200px' }}>
+              <div className="form-field" style={{ minWidth: '190px' }}>
                 <label className="sr-only" htmlFor="detail-staff-assign">
                   Assigned staff member
                 </label>
@@ -222,23 +366,44 @@ export default function PatientDetailsPage() {
                 </select>
               </div>
 
+              <button type="button" className="btn btn-outline btn-sm" onClick={openEditRecordModal}>
+                <Edit3 size={14} />
+                Edit Record
+              </button>
+
               <button
                 type="button"
                 className="btn btn-outline btn-sm"
                 onClick={() => setEditCategoryOpen(true)}
               >
                 <Edit3 size={14} />
-                Edit Category
+                Review Category
               </button>
 
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
-                onClick={() => setActiveTab('vitals')}
+                onClick={() => setActiveTab('ai')}
               >
-                <PlusCircle size={14} />
-                Record Vitals
+                <Sparkles size={14} />
+                Gemini Assistant
               </button>
+
+              {canArchivePatient(currentUser?.role) && (
+                <button
+                  type="button"
+                  className="btn btn-outline btn-sm"
+                  style={{ color: '#B91C1C', borderColor: '#FECACA' }}
+                  onClick={() => {
+                    setArchiveReason('');
+                    setArchiveError('');
+                    setArchiveOpen(true);
+                  }}
+                >
+                  <Archive size={14} />
+                  Archive
+                </button>
+              )}
             </div>
           </div>
 
@@ -255,7 +420,7 @@ export default function PatientDetailsPage() {
 
       {/* Tabs Navigation */}
       <div className="tabs-bar" role="tablist" aria-label="Patient chart sections">
-        {TABS.map((tab) => {
+        {TABS.filter((tab) => !tab.adminOnly || canViewAuditLogs(currentUser?.role)).map((tab) => {
           const Icon = tab.icon;
           const isActive = activeTab === tab.id;
           return (
@@ -298,10 +463,10 @@ export default function PatientDetailsPage() {
                 </div>
                 <div>
                   <div style={{ fontSize: '0.75rem', fontWeight: 700, textTransform: 'uppercase', color: 'var(--color-text-secondary)' }}>
-                    Onset &amp; Context
+                    Contact Information
                   </div>
                   <div style={{ marginTop: '3px' }}>
-                    {patient.onsetNotes || 'Not recorded'}
+                    {patient.contactInfo || <span className="badge badge--warning">Not recorded</span>}
                   </div>
                 </div>
                 <div>
@@ -318,14 +483,6 @@ export default function PatientDetailsPage() {
                     ) : (
                       <span className="badge badge--warning">No symptoms documented</span>
                     )}
-                  </div>
-                </div>
-                <div>
-                  <div style={{ fontSize: '0.75rem', fontWeight: 700, textTransform: 'uppercase', color: 'var(--color-text-secondary)' }}>
-                    Additional Observations
-                  </div>
-                  <div style={{ marginTop: '3px' }}>
-                    {patient.additionalObservations || 'None documented'}
                   </div>
                 </div>
               </div>
@@ -376,10 +533,8 @@ export default function PatientDetailsPage() {
       {activeTab === 'vitals' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
           <div className="grid-2">
-            {/* Latest Readings Panel */}
             <VitalSignsCard latestVitals={latestVitals} title="Latest Readings Panel" />
 
-            {/* Vital Signs Entry Form */}
             <section className="card">
               <div className="card-header">
                 <div>
@@ -467,49 +622,6 @@ export default function PatientDetailsPage() {
                   </div>
                 </div>
 
-                <div className="form-grid">
-                  <div className="form-field">
-                    <label className="form-label" htmlFor="v-pain">Pain Score (0–10)</label>
-                    <input
-                      id="v-pain"
-                      type="number"
-                      min="0"
-                      max="10"
-                      className="form-input"
-                      placeholder="Not assessed"
-                      value={vitalForm.painScore}
-                      onChange={(e) => setVitalForm({ ...vitalForm, painScore: e.target.value })}
-                    />
-                  </div>
-                  <div className="form-field">
-                    <label className="form-label" htmlFor="v-avpu">Consciousness (AVPU)</label>
-                    <select
-                      id="v-avpu"
-                      className="form-select"
-                      value={vitalForm.consciousness}
-                      onChange={(e) => setVitalForm({ ...vitalForm, consciousness: e.target.value })}
-                    >
-                      <option value="Alert">Alert</option>
-                      <option value="Voice">Voice</option>
-                      <option value="Pain">Pain</option>
-                      <option value="Unresponsive">Unresponsive</option>
-                      <option value="Not assessed">Not assessed</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="form-field">
-                  <label className="form-label" htmlFor="v-notes">Observation notes</label>
-                  <input
-                    id="v-notes"
-                    type="text"
-                    className="form-input"
-                    placeholder="e.g., Repeat check on 2L O2 nasal prongs"
-                    value={vitalForm.notes}
-                    onChange={(e) => setVitalForm({ ...vitalForm, notes: e.target.value })}
-                  />
-                </div>
-
                 <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
                   <button type="submit" className="btn btn-primary">
                     <PlusCircle size={16} />
@@ -520,33 +632,23 @@ export default function PatientDetailsPage() {
             </section>
           </div>
 
-          {/* Trend Chart */}
           <section className="card">
             <div className="card-header">
-              <div>
-                <h3 className="card-title">Vital Signs Trend Chart</h3>
-                <p className="card-subtitle">
-                  Gaps in lines indicate unrecorded parameters (never interpolated as normal)
-                </p>
-              </div>
-              <span className="badge badge--neutral tabular-nums">
-                {patient.vitalsHistory.length} reading{patient.vitalsHistory.length === 1 ? '' : 's'}
-              </span>
+              <h3 className="card-title">Vital Signs Trend Chart</h3>
             </div>
             <div className="card-body">
               <VitalTrendsChart vitalsHistory={patient.vitalsHistory} />
             </div>
           </section>
 
-          {/* Historical Readings Table */}
           <section className="card">
             <div className="card-header">
-              <h3 className="card-title">Historical Readings Table</h3>
+              <h3 className="card-title">Historical Measurements</h3>
             </div>
             {patient.vitalsHistory.length === 0 ? (
               <div className="card-body">
                 <p style={{ margin: 0, color: 'var(--color-text-secondary)' }}>
-                  No historical vital sign readings recorded yet.
+                  No vital sign measurements recorded yet.
                 </p>
               </div>
             ) : (
@@ -561,7 +663,6 @@ export default function PatientDetailsPage() {
                       <th>RR</th>
                       <th>SpO2</th>
                       <th>Temp</th>
-                      <th>Pain</th>
                       <th>AVPU</th>
                       <th>Notes</th>
                     </tr>
@@ -582,7 +683,6 @@ export default function PatientDetailsPage() {
                         <td className="tabular-nums">{v.respiratoryRate ?? <em style={{ color: '#B45309' }}>Missing</em>}</td>
                         <td className="tabular-nums">{v.spo2 != null ? `${v.spo2}%` : <em style={{ color: '#B45309' }}>Missing</em>}</td>
                         <td className="tabular-nums">{v.temperature != null ? `${v.temperature}°C` : <em style={{ color: '#B45309' }}>Missing</em>}</td>
-                        <td className="tabular-nums">{v.painScore != null ? `${v.painScore}/10` : '—'}</td>
                         <td>{v.consciousness || 'Not assessed'}</td>
                         <td style={{ maxWidth: '220px' }}>{v.notes || '—'}</td>
                       </tr>
@@ -660,12 +760,15 @@ export default function PatientDetailsPage() {
         </section>
       )}
 
-      {/* Tab 4: AI Summary */}
+      {/* Tab 4: Gemini AI Summary */}
       {activeTab === 'ai' && (
         <AISummaryPanel
           patient={patient}
-          onGenerate={generateDemoAISummary}
-          onConfirmReview={confirmAISummaryReview}
+          currentUser={currentUser}
+          onGenerate={generatePatientAISummary}
+          onEdit={editAISummary}
+          onTranslate={translateAISummary}
+          onApprove={approveAISummary}
         />
       )}
 
@@ -801,22 +904,9 @@ export default function PatientDetailsPage() {
             <div>
               <h3 className="card-title">Patient Audit History</h3>
               <p className="card-subtitle">
-                Chronological record of category changes, vital sign entries, and staff actions for {patient.id}
+                Chronological activity history for {patient.id}
               </p>
             </div>
-            <button
-              type="button"
-              className="btn btn-outline btn-sm"
-              onClick={() =>
-                addToast({
-                  title: 'Audit log exported (Demo)',
-                  message: `Prepared ${patientAudits.length} audit rows for ${patient.id}.`,
-                  type: 'info',
-                })
-              }
-            >
-              Export CSV (Demo)
-            </button>
           </div>
           <AuditTable logs={patientAudits} />
         </section>
@@ -828,6 +918,214 @@ export default function PatientDetailsPage() {
         onClose={() => setEditCategoryOpen(false)}
         onSave={updateReviewCategory}
       />
+
+      {/* Edit Patient Record Modal */}
+      <Modal
+        isOpen={editRecordOpen}
+        onClose={() => setEditRecordOpen(false)}
+        title={`Edit Patient Record — ${patient.id}`}
+        size="lg"
+        footer={
+          <>
+            <button type="button" className="btn btn-outline" onClick={() => setEditRecordOpen(false)}>
+              Cancel
+            </button>
+            <button type="submit" form="edit-patient-record-form" className="btn btn-primary" disabled={savingRecord}>
+              {savingRecord ? 'Saving...' : 'Save Changes'}
+            </button>
+          </>
+        }
+      >
+        <form id="edit-patient-record-form" onSubmit={handleSaveRecordEdit} className="form-grid">
+          {editError && (
+            <div className="alert alert--danger form-field--full" role="alert">
+              <AlertTriangle size={16} />
+              <span>{editError}</span>
+            </div>
+          )}
+
+          <div className="form-field">
+            <label className="form-label" htmlFor="ep-name">Full name *</label>
+            <input
+              id="ep-name"
+              type="text"
+              className="form-input"
+              value={editForm.full_name}
+              onChange={(e) => setEditForm({ ...editForm, full_name: e.target.value })}
+              required
+            />
+          </div>
+
+          <div className="form-field">
+            <label className="form-label" htmlFor="ep-contact">Contact information</label>
+            <input
+              id="ep-contact"
+              type="text"
+              className="form-input"
+              value={editForm.contact_info}
+              onChange={(e) => setEditForm({ ...editForm, contact_info: e.target.value })}
+            />
+          </div>
+
+          <div className="form-field">
+            <label className="form-label" htmlFor="ep-age">Age</label>
+            <input
+              id="ep-age"
+              type="number"
+              min="0"
+              max="125"
+              className="form-input"
+              value={editForm.age}
+              onChange={(e) => setEditForm({ ...editForm, age: e.target.value })}
+            />
+          </div>
+
+          <div className="form-field">
+            <label className="form-label" htmlFor="ep-sex">Sex</label>
+            <select
+              id="ep-sex"
+              className="form-select"
+              value={editForm.sex}
+              onChange={(e) => setEditForm({ ...editForm, sex: e.target.value })}
+            >
+              <option value="">Not recorded</option>
+              <option value="Female">Female</option>
+              <option value="Male">Male</option>
+              <option value="Other / Indeterminate">Other / Indeterminate</option>
+            </select>
+          </div>
+
+          <div className="form-field form-field--full">
+            <label className="form-label" htmlFor="ep-complaint">Chief complaint *</label>
+            <input
+              id="ep-complaint"
+              type="text"
+              className="form-input"
+              value={editForm.chief_complaint}
+              onChange={(e) => setEditForm({ ...editForm, chief_complaint: e.target.value })}
+              required
+            />
+          </div>
+
+          <div className="form-field form-field--full">
+            <label className="form-label" htmlFor="ep-symptoms">Symptoms (comma-separated)</label>
+            <input
+              id="ep-symptoms"
+              type="text"
+              className="form-input"
+              value={editForm.symptoms}
+              onChange={(e) => setEditForm({ ...editForm, symptoms: e.target.value })}
+            />
+          </div>
+
+          <div className="form-field form-field--full">
+            <label className="form-label" htmlFor="ep-history">Medical history</label>
+            <textarea
+              id="ep-history"
+              className="form-textarea"
+              value={editForm.medical_history}
+              onChange={(e) => setEditForm({ ...editForm, medical_history: e.target.value })}
+            />
+          </div>
+
+          <div className="form-field">
+            <label className="form-label" htmlFor="ep-allergy-status">Allergy status</label>
+            <select
+              id="ep-allergy-status"
+              className="form-select"
+              value={editForm.allergy_status}
+              onChange={(e) => setEditForm({ ...editForm, allergy_status: e.target.value })}
+            >
+              <option value="not_assessed">Not yet assessed</option>
+              <option value="none_reported">None reported</option>
+              <option value="recorded">Recorded below</option>
+            </select>
+          </div>
+
+          <div className="form-field">
+            <label className="form-label" htmlFor="ep-allergies">Allergies (comma-separated)</label>
+            <input
+              id="ep-allergies"
+              type="text"
+              className="form-input"
+              value={editForm.allergies}
+              disabled={editForm.allergy_status !== 'recorded'}
+              onChange={(e) => setEditForm({ ...editForm, allergies: e.target.value })}
+            />
+          </div>
+
+          <div className="form-field">
+            <label className="form-label" htmlFor="ep-med-status">Medication status</label>
+            <select
+              id="ep-med-status"
+              className="form-select"
+              value={editForm.medication_status}
+              onChange={(e) => setEditForm({ ...editForm, medication_status: e.target.value })}
+            >
+              <option value="not_assessed">Not yet assessed</option>
+              <option value="none_reported">None reported</option>
+              <option value="recorded">Recorded below</option>
+            </select>
+          </div>
+
+          <div className="form-field">
+            <label className="form-label" htmlFor="ep-meds">Current medications (comma-separated)</label>
+            <input
+              id="ep-meds"
+              type="text"
+              className="form-input"
+              value={editForm.current_medications}
+              disabled={editForm.medication_status !== 'recorded'}
+              onChange={(e) => setEditForm({ ...editForm, current_medications: e.target.value })}
+            />
+          </div>
+        </form>
+      </Modal>
+
+      {/* Controlled Archival Modal */}
+      <Modal
+        isOpen={archiveOpen}
+        onClose={() => setArchiveOpen(false)}
+        title={`Archive Patient Record — ${patient.id}`}
+        footer={
+          <>
+            <button type="button" className="btn btn-outline" onClick={() => setArchiveOpen(false)}>
+              Cancel
+            </button>
+            <button type="submit" form="archive-patient-form" className="btn btn-danger" disabled={archiving}>
+              <Archive size={15} />
+              {archiving ? 'Archiving...' : 'Confirm Archival'}
+            </button>
+          </>
+        }
+      >
+        <form id="archive-patient-form" onSubmit={handleArchiveSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+          <div className="alert alert--warning">
+            <AlertTriangle size={18} style={{ flexShrink: 0, marginTop: '2px' }} />
+            <div>
+              Controlled archival deactivates this case from the active queue while preserving all clinical records and audit logs.
+            </div>
+          </div>
+
+          <div className="form-field">
+            <label className="form-label" htmlFor="archive-reason">
+              Reason for archival <span className="form-required">*</span>
+            </label>
+            <textarea
+              id="archive-reason"
+              className={`form-textarea ${archiveError ? 'form-textarea--error' : ''}`}
+              placeholder="e.g., Discharged home or transferred to inpatient ward"
+              value={archiveReason}
+              onChange={(e) => {
+                setArchiveReason(e.target.value);
+                if (archiveError) setArchiveError('');
+              }}
+              required
+            />
+            {archiveError && <span className="form-error">{archiveError}</span>}
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }

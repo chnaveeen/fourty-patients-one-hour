@@ -58,6 +58,23 @@ class Patient(Base):
         foreign_keys=[assigned_staff_id],
     )
 
+    last_reassessment_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
+
+    vital_signs = relationship(
+        "VitalSign",
+        back_populates="patient",
+        order_by="desc(VitalSign.recorded_at)",
+        cascade="all, delete-orphan",
+    )
+    reassessments = relationship(
+        "Reassessment",
+        back_populates="patient",
+        order_by="desc(Reassessment.completed_at)",
+        cascade="all, delete-orphan",
+    )
+
     # Controlled archival flags instead of irreversible deletion of clinical records
     is_archived: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

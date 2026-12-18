@@ -38,22 +38,26 @@ export default function PatientMonitoringPage() {
       .sort((a, b) => a.reassess.dueInMin - b.reassess.dueInMin);
   }, [patients, preferences.reassessIntervals]);
 
-  const handleQuickVitalSubmit = (e) => {
+  const handleQuickVitalSubmit = async (e) => {
     e.preventDefault();
     if (!quickVitalPatient) return;
-    addVitalSigns(quickVitalPatient.id, quickForm);
-    setQuickVitalPatient(null);
-    setQuickForm({
-      heartRate: '',
-      systolicBp: '',
-      diastolicBp: '',
-      respiratoryRate: '',
-      spo2: '',
-      temperature: '',
-      painScore: '',
-      consciousness: 'Alert',
-      notes: '',
-    });
+    try {
+      await addVitalSigns(quickVitalPatient.id, quickForm);
+      setQuickVitalPatient(null);
+      setQuickForm({
+        heartRate: '',
+        systolicBp: '',
+        diastolicBp: '',
+        respiratoryRate: '',
+        spo2: '',
+        temperature: '',
+        painScore: '',
+        consciousness: 'Alert',
+        notes: '',
+      });
+    } catch {
+      // Error toast displayed by AppContext
+    }
   };
 
   return (
@@ -70,7 +74,7 @@ export default function PatientMonitoringPage() {
       <div className="card" style={{ overflow: 'hidden' }}>
         <div className="card-header">
           <h3 className="card-title">
-            <Activity size={18} color="#0D9488" />
+            <Activity size={18} color="#2563EB" />
             Active Monitoring Board
           </h3>
           <span className="badge badge--neutral tabular-nums">

@@ -7,6 +7,7 @@ import { REVIEW_CATEGORIES } from '../utils/clinicalHelpers';
 const EMPTY_FORM = {
   patientId: '',
   displayName: '',
+  contactInfo: '',
   age: '',
   sex: '',
   arrivalMode: 'Walk-in',
@@ -45,6 +46,7 @@ export default function RegisterPatientPage() {
   const [form, setForm] = useState(() => registrationDraft || EMPTY_FORM);
   const [errors, setErrors] = useState({});
   const [submitBanner, setSubmitBanner] = useState(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   const updateField = (field, value) => {
     setForm((prev) => ({ ...prev, [field]: value }));
@@ -81,6 +83,9 @@ export default function RegisterPatientPage() {
 
   const validate = () => {
     const nextErrors = {};
+    if (!form.displayName.trim()) {
+      nextErrors.displayName = 'Patient full name is required.';
+    }
     if (!form.chiefComplaint.trim()) {
       nextErrors.chiefComplaint = 'Chief complaint is required even for rapid partial registration.';
     }
@@ -103,7 +108,7 @@ export default function RegisterPatientPage() {
     return Object.keys(nextErrors).length === 0;
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     if (!validate()) {
       setSubmitBanner({
@@ -112,13 +117,24 @@ export default function RegisterPatientPage() {
       });
       return;
     }
-    const created = registerPatient(form);
-    setForm(EMPTY_FORM);
-    setSubmitBanner({
-      type: 'success',
-      text: `Patient ${created.id} registered in queue.`,
-    });
-    navigate(`/patients/${created.id}`);
+    setIsSubmitting(true);
+    setSubmitBanner(null);
+    try {
+      const created = await registerPatient(form);
+      setForm(EMPTY_FORM);
+      setSubmitBanner({
+        type: 'success',
+        text: `Patient ${created.id} registered in queue.`,
+      });
+      navigate(`/patients/${created.id}`);
+    } catch (err) {
+      setSubmitBanner({
+        type: 'danger',
+        text: err.message || 'Failed to register patient.',
+      });
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const handleDiscardDraft = () => {
@@ -153,9 +169,9 @@ export default function RegisterPatientPage() {
             <Save size={16} />
             Save Draft
           </button>
-          <button type="submit" form="patient-registration-form" className="btn btn-primary">
+          <button type="submit" form="patient-registration-form" className="btn btn-primary" disabled={isSubmitting}>
             <Send size={16} />
-            Submit Registration
+            {isSubmitting ? 'Submitting...' : 'Submit Registration'}
           </button>
         </div>
       </div>
@@ -193,6 +209,22 @@ export default function RegisterPatientPage() {
             </div>
             <div className="card-body form-grid">
               <div className="form-field">
+                <label className="form-label" htmlFor="reg-full-name">
+                  Full name <span className="form-required">*</span>
+                </label>
+                <input
+                  id="reg-full-name"
+                  type="text"
+                  className={`form-input ${errors.displayName ? 'form-input--error' : ''}`}
+                  placeholder="Enter patient full name"
+                  value={form.displayName}
+                  onChange={(e) => updateField('displayName', e.target.value)}
+                  required
+                />
+                {errors.displayName && <span className="form-error">{errors.displayName}</span>}
+              </div>
+
+              <div className="form-field">
                 <label className="form-label" htmlFor="reg-patient-id">
                   Patient ID
                 </label>
@@ -200,11 +232,25 @@ export default function RegisterPatientPage() {
                   id="reg-patient-id"
                   type="text"
                   className="form-input"
-                  placeholder="Leave blank to auto-assign (e.g., PT-1052)"
+                  placeholder="Leave blank to assign automatically"
                   value={form.patientId}
                   onChange={(e) => updateField('patientId', e.target.value)}
                 />
-                <span className="form-helper">Optional custom wristband or synthetic case ID.</span>
+                <span className="form-helper">Optional hospital wristband or chart number.</span>
+              </div>
+
+              <div className="form-field">
+                <label className="form-label" htmlFor="reg-contact-info">
+                  Contact information
+                </label>
+                <input
+                  id="reg-contact-info"
+                  type="text"
+                  className="form-input"
+                  placeholder="Phone number or next-of-kin contact"
+                  value={form.contactInfo || ''}
+                  onChange={(e) => updateField('contactInfo', e.target.value)}
+                />
               </div>
 
               <div className="form-field">
@@ -653,9 +699,9 @@ export default function RegisterPatientPage() {
               )}
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', paddingTop: '6px' }}>
-                <button type="submit" form="patient-registration-form" className="btn btn-primary" style={{ width: '100%' }}>
+                <button type="submit" form="patient-registration-form" className="btn btn-primary" style={{ width: '100%' }} disabled={isSubmitting}>
                   <Send size={16} />
-                  Submit Registration
+                  {isSubmitting ? 'Submitting...' : 'Submit Registration'}
                 </button>
                 <button
                   type="button"

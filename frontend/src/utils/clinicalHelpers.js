@@ -57,22 +57,27 @@ export const VITAL_DEFINITIONS = [
  * Never treats missing fields or unrecorded vitals as normal.
  */
 export function getMissingPatientFields(patient) {
-  const missing = [];
-  if (!patient.age && patient.age !== 0) missing.push('Age');
-  if (!patient.sex) missing.push('Sex');
-  if (!patient.chiefComplaint || !patient.chiefComplaint.trim()) missing.push('Chief complaint');
-  if (!patient.symptoms || patient.symptoms.length === 0) missing.push('Symptoms');
-  if (patient.allergyStatus === 'not_assessed' || !patient.allergiesRecorded) {
-    missing.push('Allergy status not assessed');
+  const missing = Array.isArray(patient.missingFieldLabels)
+    ? [...patient.missingFieldLabels]
+    : [];
+
+  if (!Array.isArray(patient.missingFieldLabels)) {
+    if (!patient.age && patient.age !== 0) missing.push('Age');
+    if (!patient.sex) missing.push('Sex');
+    if (!patient.chiefComplaint || !patient.chiefComplaint.trim()) missing.push('Chief complaint');
+    if (!patient.symptoms || patient.symptoms.length === 0) missing.push('Symptoms');
+    if (patient.allergyStatus === 'not_assessed' || !patient.allergiesRecorded) {
+      missing.push('Allergy status not assessed');
+    }
+    if (patient.medicationStatus === 'not_assessed') {
+      missing.push('Medication history not assessed');
+    }
+    if (!patient.assignedStaff) missing.push('Assigned staff');
   }
-  if (patient.medicationStatus === 'not_assessed') {
-    missing.push('Medication history not assessed');
-  }
-  if (!patient.assignedStaff) missing.push('Assigned staff');
 
   const latestVitals = patient.vitalsHistory?.[0];
   if (!latestVitals) {
-    missing.push('All baseline vital signs');
+    missing.push('Baseline vital signs not recorded');
   } else {
     VITAL_DEFINITIONS.forEach((v) => {
       if (latestVitals[v.key] === null || latestVitals[v.key] === undefined || latestVitals[v.key] === '') {

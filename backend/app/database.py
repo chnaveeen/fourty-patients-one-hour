@@ -30,8 +30,12 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine, futu
 def init_db(target_engine: Engine | None = None) -> None:
     """Import model metadata and create database tables if they do not exist."""
     # Import models here so SQLAlchemy registers every table on Base.metadata
+    import backend.app.models.ai_summary  # noqa: F401
+    import backend.app.models.audit_log  # noqa: F401
+    import backend.app.models.notification  # noqa: F401
     import backend.app.models.patient  # noqa: F401
     import backend.app.models.user  # noqa: F401
+    import backend.app.models.vital_sign  # noqa: F401
 
     Base.metadata.create_all(bind=target_engine or engine)
 

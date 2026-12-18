@@ -59,7 +59,7 @@ export default function PatientCard({
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-          <Activity size={14} color="#0D9488" style={{ flexShrink: 0 }} />
+          <Activity size={14} color="#2563EB" style={{ flexShrink: 0 }} />
           <span className="tabular-nums">{formatVitalCompact(latestVitals)}</span>
         </div>
 

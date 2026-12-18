@@ -3,20 +3,12 @@ import math
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
+from backend.app.dependencies import DomainError
 from backend.app.models.patient import Patient
 from backend.app.models.user import Staff
 from backend.app.safety.missing_data import compute_missing_patient_fields
 from backend.app.schemas.patient_schema import PatientCreate, PatientResponse, PatientUpdate
-
-
-class DomainError(Exception):
-    """Structured domain exception mapped by centralized FastAPI error handlers."""
-
-    def __init__(self, status_code: int, code: str, message: str):
-        self.status_code = status_code
-        self.code = code
-        self.message = message
-        super().__init__(message)
+from backend.app.services.audit_service import record_audit_event
 
 
 def to_patient_response(patient: Patient) -> PatientResponse:
@@ -145,7 +137,13 @@ def list_patients(
     }
 
 
-def create_patient(db: Session, payload: PatientCreate) -> PatientResponse:
+def create_patient(
+    db: Session,
+    payload: PatientCreate,
+    *,
+    actor: Staff | None = None,
+    ip_address: str | None = None,
+) -> PatientResponse:
     _ensure_staff_exists(db, payload.assigned_staff_id)
 
     patient_code = payload.patient_code or _generate_patient_code(db)
@@ -175,13 +173,38 @@ def create_patient(db: Session, payload: PatientCreate) -> PatientResponse:
         assigned_staff_id=payload.assigned_staff_id,
     )
     db.add(patient)
+    db.flush()
+
+    missing = compute_missing_patient_fields(patient)
+    record_audit_event(
+        db,
+        event_type="PATIENT_CREATED",
+        target_type="patient",
+        staff_id=actor.id if actor else None,
+        actor_username=actor.username if actor else None,
+        actor_role=actor.role if actor else None,
+        target_id=patient.patient_code,
+        patient_id=patient.id,
+        details={
+            "review_category": patient.review_category,
+            "missing_fields_count": len(missing),
+        },
+        ip_address=ip_address,
+        commit=False,
+    )
+
     db.commit()
     db.refresh(patient)
     return to_patient_response(patient)
 
 
 def update_patient(
-    db: Session, patient_identifier: str, payload: PatientUpdate
+    db: Session,
+    patient_identifier: str,
+    payload: PatientUpdate,
+    *,
+    actor: Staff | None = None,
+    ip_address: str | None = None,
 ) -> PatientResponse:
     patient = get_patient_by_identifier(db, patient_identifier, include_archived=False)
     update_data = payload.model_dump(exclude_unset=True)
@@ -189,7 +212,14 @@ def update_patient(
     if "assigned_staff_id" in update_data:
         _ensure_staff_exists(db, update_data["assigned_staff_id"])
 
+    changed_fields: dict[str, dict[str, object]] = {}
     for field, value in update_data.items():
+        prev_value = getattr(patient, field)
+        if prev_value != value:
+            changed_fields[field] = {
+                "previous": prev_value.isoformat() if hasattr(prev_value, "isoformat") else prev_value,
+                "new": value.isoformat() if hasattr(value, "isoformat") else value,
+            }
         setattr(patient, field, value)
 
     if patient.allergy_status == "recorded" and not patient.allergies:
@@ -205,13 +235,33 @@ def update_patient(
             message="Current medications list cannot be empty when medication_status is 'recorded'.",
         )
 
+    if changed_fields:
+        record_audit_event(
+            db,
+            event_type="PATIENT_UPDATED",
+            target_type="patient",
+            staff_id=actor.id if actor else None,
+            actor_username=actor.username if actor else None,
+            actor_role=actor.role if actor else None,
+            target_id=patient.patient_code,
+            patient_id=patient.id,
+            details={"changed_fields": changed_fields},
+            ip_address=ip_address,
+            commit=False,
+        )
+
     db.commit()
     db.refresh(patient)
     return to_patient_response(patient)
 
 
 def archive_patient(
-    db: Session, patient_identifier: str, reason: str = "Archived via API request"
+    db: Session,
+    patient_identifier: str,
+    reason: str = "Archived via API request",
+    *,
+    actor: Staff | None = None,
+    ip_address: str | None = None,
 ) -> Patient:
     """Controlled archival/deactivation preserving clinical record integrity."""
     patient = get_patient_by_identifier(db, patient_identifier, include_archived=True)
@@ -222,9 +272,25 @@ def archive_patient(
             message=f"Patient '{patient.patient_code}' is already archived.",
         )
 
+    clean_reason = reason.strip() if reason and reason.strip() else "Archived via API request"
     patient.is_archived = True
     patient.archived_at = datetime.now(timezone.utc)
-    patient.archive_reason = reason.strip() if reason and reason.strip() else "Archived via API request"
+    patient.archive_reason = clean_reason
+
+    record_audit_event(
+        db,
+        event_type="PATIENT_ARCHIVED",
+        target_type="patient",
+        staff_id=actor.id if actor else None,
+        actor_username=actor.username if actor else None,
+        actor_role=actor.role if actor else None,
+        target_id=patient.patient_code,
+        patient_id=patient.id,
+        details={"reason": clean_reason},
+        ip_address=ip_address,
+        commit=False,
+    )
+
     db.commit()
     db.refresh(patient)
     return patient

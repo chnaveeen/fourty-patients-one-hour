@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../hooks/useApp';
+import { canViewAuditLogs, canViewStaff } from '../utils/permissions';
 
 const NAV_ITEMS = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
@@ -22,8 +23,8 @@ const NAV_ITEMS = [
   { to: '/register', label: 'Register Patient', icon: UserPlus },
   { to: '/monitoring', label: 'Patient Monitoring', icon: Activity },
   { to: '/notifications', label: 'Notifications', icon: Bell, showUnread: true },
-  { to: '/staff', label: 'Staff Management', icon: UserCheck },
-  { to: '/audit-logs', label: 'Audit Logs', icon: FileClock },
+  { to: '/staff', label: 'Staff Management', icon: UserCheck, check: canViewStaff },
+  { to: '/audit-logs', label: 'Audit Logs', icon: FileClock, check: canViewAuditLogs },
   { to: '/settings', label: 'Settings', icon: Settings },
 ];
 
@@ -35,6 +36,10 @@ export default function Sidebar({
   onRequestLogout,
 }) {
   const { currentUser, unreadNotificationsCount } = useApp();
+
+  const visibleNavItems = NAV_ITEMS.filter(
+    (item) => !item.check || item.check(currentUser?.role)
+  );
 
   return (
     <>
@@ -87,24 +92,9 @@ export default function Sidebar({
           </button>
         </div>
 
-        {!collapsed && (
-          <div className="sidebar-demo-pill" title="Prototype UI using synthetic demonstration records">
-            <span
-              style={{
-                width: '7px',
-                height: '7px',
-                borderRadius: '50%',
-                backgroundColor: '#2DD4BF',
-                flexShrink: 0,
-              }}
-            />
-            <span>Synthetic Demo Mode</span>
-          </div>
-        )}
-
         <nav className="sidebar-nav">
-          {!collapsed && <div className="sidebar-section-label">Operations</div>}
-          {NAV_ITEMS.map((item) => {
+          {!collapsed && <div className="sidebar-section-label">Hospital Workflow</div>}
+          {visibleNavItems.map((item) => {
             const Icon = item.icon;
             return (
               <NavLink
@@ -153,7 +143,7 @@ export default function Sidebar({
             type="button"
             className="sidebar-logout-btn"
             onClick={onRequestLogout}
-            title="Logout / Lock workstation"
+            title="Sign out"
           >
             <LogOut size={16} aria-hidden="true" />
             {!collapsed && <span>Logout</span>}

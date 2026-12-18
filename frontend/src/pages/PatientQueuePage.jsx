@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { ShieldAlert, UserPlus } from 'lucide-react';
 import CategoryEditModal from '../components/CategoryEditModal';
 import FilterPanel from '../components/FilterPanel';
+import LoadingSpinner from '../components/LoadingSpinner';
 import PatientCard from '../components/PatientCard';
 import PatientTable from '../components/PatientTable';
 import SearchBar from '../components/SearchBar';
@@ -16,7 +17,7 @@ import {
 const PAGE_SIZE = 7;
 
 export default function PatientQueuePage() {
-  const { patients, staffList, preferences, updateReviewCategory } = useApp();
+  const { patients, staffList, preferences, updateReviewCategory, dataLoading } = useApp();
   const [searchParams] = useSearchParams();
 
   const [search, setSearch] = useState('');
@@ -132,7 +133,7 @@ export default function PatientQueuePage() {
         <div>
           <h2 className="page-title">Patient Queue</h2>
           <p className="page-description">
-            Showing {filteredAndSorted.length} of {patients.length} active patients in demonstration queue.
+            Showing {filteredAndSorted.length} of {patients.length} active patients.
           </p>
         </div>
 
@@ -181,19 +182,23 @@ export default function PatientQueuePage() {
 
         {/* Desktop & Laptop High-Readability Table */}
         <div className="queue-table-desktop">
-          <PatientTable
-            patients={paginatedPatients}
-            sortField={sortField}
-            sortDir={sortDir}
-            onSort={handleSort}
-            page={safePage}
-            totalPages={totalPages}
-            onPageChange={setPage}
-            onEditCategory={(p) => setEditingPatient(p)}
-            reassessIntervals={preferences.reassessIntervals}
-            density={preferences.tableDensity}
-            onResetFilters={resetFilters}
-          />
+          {dataLoading && patients.length === 0 ? (
+            <LoadingSpinner label="Loading active patient queue..." />
+          ) : (
+            <PatientTable
+              patients={paginatedPatients}
+              sortField={sortField}
+              sortDir={sortDir}
+              onSort={handleSort}
+              page={safePage}
+              totalPages={totalPages}
+              onPageChange={setPage}
+              onEditCategory={(p) => setEditingPatient(p)}
+              reassessIntervals={preferences.reassessIntervals}
+              density={preferences.tableDensity}
+              onResetFilters={resetFilters}
+            />
+          )}
         </div>
 
         {/* Tablet & Mobile Card Layout */}

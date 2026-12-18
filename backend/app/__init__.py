@@ -10,9 +10,15 @@ from sqlalchemy.orm import Session
 
 from backend.app.config import get_settings
 from backend.app.database import check_database_connection, get_db, init_db
-from backend.app.routes.auth import router as staff_router
+from backend.app.dependencies import DomainError
+from backend.app.routes.ai import router as ai_router
+from backend.app.routes.audit import router as audit_router
+from backend.app.routes.auth import auth_router, router as staff_router
+from backend.app.routes.notifications import router as notifications_router
 from backend.app.routes.patients import router as patients_router
-from backend.app.services.patient_service import DomainError
+from backend.app.routes.priority import router as priority_router
+from backend.app.routes.queue import router as queue_router
+from backend.app.routes.vitals import router as vitals_router
 
 logger = logging.getLogger("forty_patients_api")
 
@@ -84,8 +90,10 @@ def create_app() -> FastAPI:
     # Centralized Error Handlers
     @app.exception_handler(DomainError)
     async def handle_domain_error(_request: Request, exc: DomainError):
+        headers = {"WWW-Authenticate": "Bearer"} if exc.status_code == status.HTTP_401_UNAUTHORIZED else None
         return JSONResponse(
             status_code=exc.status_code,
+            headers=headers,
             content={
                 "error": {
                     "code": exc.code,
@@ -155,8 +163,15 @@ def create_app() -> FastAPI:
 
     api_v1 = APIRouter(prefix=settings.api_v1_prefix)
     api_v1.include_router(build_health_router())
+    api_v1.include_router(auth_router)
     api_v1.include_router(patients_router)
     api_v1.include_router(staff_router)
+    api_v1.include_router(audit_router)
+    api_v1.include_router(ai_router)
+    api_v1.include_router(vitals_router)
+    api_v1.include_router(priority_router)
+    api_v1.include_router(notifications_router)
+    api_v1.include_router(queue_router)
     app.include_router(api_v1)
 
     return app
