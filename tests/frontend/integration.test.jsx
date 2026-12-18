@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import AISummaryPanel from '../../frontend/src/components/AISummaryPanel';
+import PotentialEmergencyPanel from '../../frontend/src/components/PotentialEmergencyPanel';
 import {
   API_BASE_URL,
   apiClient,
@@ -413,5 +414,31 @@ describe('Phase 4 UI integration components', () => {
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /retry ai analysis/i }));
     await waitFor(() => expect(onRetry).toHaveBeenCalledWith('PT-1042'));
+
+    // Renders Potential Emergency Warnings prominently with warning reason & evidence
+    render(
+      <MemoryRouter>
+        <PotentialEmergencyPanel
+          patients={[
+            {
+              id: 'PT-9001',
+              displayName: 'Synthetic Emergency Case',
+              chiefComplaint: 'Central chest tightness and diaphoresis',
+              clinicalPriority: 'Unassigned',
+              reviewStatus: 'Awaiting Staff Assessment',
+              assignedStaff: 'Dr. Elena Vance',
+              aiWarningCategory: 'Potential Emergency Warning',
+              aiWarningReason: 'Documented SpO2 89% with central chest tightness',
+              aiWarningEvidence: ['SpO2 89%', 'Chest tightness'],
+            },
+          ]}
+          notifications={[]}
+          canAssignPriority
+          onEditPriority={vi.fn()}
+        />
+      </MemoryRouter>
+    );
+    expect(screen.getByRole('region', { name: /Potential Emergency Warnings/i })).toBeInTheDocument();
+    expect(screen.getByText(/Documented SpO2 89% with central chest tightness/i)).toBeInTheDocument();
   });
 });

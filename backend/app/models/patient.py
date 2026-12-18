@@ -64,11 +64,17 @@ class Patient(Base):
         String(48), nullable=False, default="Awaiting Staff Assessment", index=True
     )
 
-    # Automatic background Gemini analysis status and non-diagnostic information flags
+    # Automatic background Gemini analysis status, warnings, and non-diagnostic flags
     ai_status: Mapped[str] = mapped_column(
         String(32), nullable=False, default="Pending", index=True
     )
     ai_flags: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    ai_warning_category: Mapped[str] = mapped_column(
+        String(60), nullable=False, default="AI Analysis Pending/Failed", index=True
+    )
+    ai_warning_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ai_warning_evidence: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    ai_suggested_rank: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     # Relationship preparation for staff assignment & future clinical modules
     assigned_staff_id: Mapped[int | None] = mapped_column(

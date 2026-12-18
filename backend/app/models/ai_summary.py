@@ -31,6 +31,12 @@ class AISummary(Base):
     missing_information: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     unclear_or_contradictory: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     ai_flags: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    warning_category: Mapped[str] = mapped_column(
+        String(60), nullable=False, default="AI Analysis Pending/Failed", index=True
+    )
+    warning_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    warning_evidence: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    suggested_review_rank: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     source_language: Mapped[str] = mapped_column(String(32), nullable=False, default="en")
     target_language: Mapped[str | None] = mapped_column(String(32), nullable=True)

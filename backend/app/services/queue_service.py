@@ -9,6 +9,7 @@ from backend.app.models.patient import Patient
 from backend.app.models.user import Staff
 from backend.app.models.vital_sign import Reassessment, VitalSign
 from backend.app.safety.escalation import (
+    AI_WARNING_RANK_MAP,
     INSTITUTIONAL_PRIORITY_PROTOCOLS,
     INSTITUTIONAL_REASSESSMENT_PROTOCOLS,
     PRIORITY_TO_CATEGORY,
@@ -427,7 +428,13 @@ def acknowledge_notification(
             actor_role=actor.role,
             target_id=notif.patient_code or str(notif.id),
             patient_id=notif.patient_id,
-            details={"notification_id": notif.id, "title": notif.title},
+            details={
+                "notification_id": notif.id,
+                "notification_type": notif.notification_type,
+                "severity": notif.severity,
+                "title": notif.title,
+                "reason": notif.message,
+            },
             ip_address=ip_address,
             commit=False,
         )
@@ -487,6 +494,7 @@ def get_live_queue_snapshot(db: Session) -> dict:
         "immediate": 0,
         "urgent": 0,
         "reassessment_required": 0,
+        "emergency_warnings": 0,
         "completed_records": 0,
         "incomplete_records": 0,
     }
@@ -539,6 +547,8 @@ def get_live_queue_snapshot(db: Session) -> dict:
             metrics["urgent"] += 1
         if schedule["status"] in ("overdue", "due_soon") or rev_status == "Reassessment Due":
             metrics["reassessment_required"] += 1
+        if (patient.ai_warning_category or "") == "Potential Emergency Warning":
+            metrics["emergency_warnings"] += 1
         if rev_status == "Completed":
             metrics["completed_records"] += 1
         if missing or latest_vital is None or (latest_vital.missing_parameters):
@@ -576,6 +586,10 @@ def get_live_queue_snapshot(db: Session) -> dict:
                 "missing_information": latest_ai.missing_information or [],
                 "unclear_or_contradictory": latest_ai.unclear_or_contradictory or [],
                 "ai_flags": latest_ai.ai_flags or [],
+                "warning_category": latest_ai.warning_category or "AI Analysis Pending/Failed",
+                "warning_reason": latest_ai.warning_reason,
+                "warning_evidence": latest_ai.warning_evidence or [],
+                "suggested_review_rank": latest_ai.suggested_review_rank,
                 "job_status": latest_ai.job_status,
                 "error_message": latest_ai.error_message,
                 "status": latest_ai.status,
@@ -601,7 +615,20 @@ def get_live_queue_snapshot(db: Session) -> dict:
         ]
         enriched_items.append(patient_resp)
 
-    # Sort queue strictly by staff-approved clinical priority & review state (never by AI score)
+    # Compute advisory AI-suggested review position (NEVER overrides staff-assigned clinical priority)
+    ai_ordered = sorted(
+        enriched_items,
+        key=lambda item: (
+            1 if item.get("review_status") == "Completed" else 0,
+            AI_WARNING_RANK_MAP.get(item.get("ai_warning_category") or "AI Analysis Pending/Failed", 4),
+            (ensure_utc(item.get("arrival_time")) or datetime.now(timezone.utc)).timestamp(),
+        ),
+    )
+    ai_pos_map = {item["patient_code"]: idx + 1 for idx, item in enumerate(ai_ordered)}
+    for item in enriched_items:
+        item["ai_suggested_position"] = ai_pos_map.get(item["patient_code"])
+
+    # Sort default queue strictly by staff-approved clinical priority & review state
     def _staff_queue_sort_key(item: dict):
         if item.get("review_status") == "Completed":
             tier = 99
@@ -616,10 +643,18 @@ def get_live_queue_snapshot(db: Session) -> dict:
 
     enriched_items.sort(key=_staff_queue_sort_key)
 
+    emergency_warnings = [
+        item
+        for item in ai_ordered
+        if item.get("ai_warning_category") == "Potential Emergency Warning"
+        and item.get("review_status") != "Completed"
+    ]
+
     return {
         "metrics": metrics,
         "protocols": INSTITUTIONAL_REASSESSMENT_PROTOCOLS,
         "priority_protocols": INSTITUTIONAL_PRIORITY_PROTOCOLS,
+        "emergency_warnings": emergency_warnings,
         "items": enriched_items,
     }
 

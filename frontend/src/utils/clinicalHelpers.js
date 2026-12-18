@@ -1,6 +1,58 @@
 /**
  * Workflow review categories (workflow labels, not clinically validated triage classifications)
  */
+export const AI_WARNING_CATEGORIES = {
+  EMERGENCY: 'Potential Emergency Warning',
+  URGENT: 'Urgent Staff Review Suggested',
+  ADDITIONAL: 'Additional Assessment Required',
+  NONE: 'No AI Warning Identified',
+  PENDING_FAILED: 'AI Analysis Pending/Failed',
+};
+
+export const AI_WARNING_META = {
+  'Potential Emergency Warning': {
+    label: 'Potential Emergency Warning',
+    shortLabel: 'Potential Emergency Warning',
+    badgeClass: 'badge--immediate',
+    rank: 1,
+    description:
+      'Documented information suggests a possible emergency requiring immediate qualified staff assessment.',
+  },
+  'Urgent Staff Review Suggested': {
+    label: 'Urgent Staff Review Suggested',
+    shortLabel: 'Urgent Review Suggested',
+    badgeClass: 'badge--urgent',
+    rank: 2,
+    description: 'Documented information requires prompt qualified staff review.',
+  },
+  'Additional Assessment Required': {
+    label: 'Additional Assessment Required',
+    shortLabel: 'Additional Assessment Required',
+    badgeClass: 'badge--needs',
+    rank: 3,
+    description: 'More information or clinical observations are needed.',
+  },
+  'AI Analysis Pending/Failed': {
+    label: 'AI Analysis Pending/Failed',
+    shortLabel: 'AI Analysis Pending/Failed',
+    badgeClass: 'badge--neutral',
+    rank: 4,
+    description: 'AI analysis is incomplete or unavailable; continue standard clinical assessment.',
+  },
+  'No AI Warning Identified': {
+    label: 'No AI Warning Identified',
+    shortLabel: 'No AI Warning Identified',
+    badgeClass: 'badge--routine',
+    rank: 5,
+    description:
+      'No warning was identified in the available documentation. This does NOT mean the patient is clinically safe or non-urgent.',
+  },
+};
+
+export function getAIWarningMeta(category) {
+  return AI_WARNING_META[category] || AI_WARNING_META['AI Analysis Pending/Failed'];
+}
+
 export const REVIEW_STATUSES = [
   'Awaiting Staff Assessment',
   'Staff Review Required',

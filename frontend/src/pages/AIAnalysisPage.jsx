@@ -10,6 +10,7 @@ import {
   ShieldAlert,
   Sparkles,
 } from 'lucide-react';
+import AIWarningBadge from '../components/AIWarningBadge';
 import EmptyState from '../components/EmptyState';
 import { useApp } from '../hooks/useApp';
 import {
@@ -163,6 +164,7 @@ export default function AIAnalysisPage() {
                     >
                       {patient.id} · {patient.displayName}
                     </Link>
+                    <AIWarningBadge category={patient.aiWarningCategory} compact />
                     <AIStatusBadge status={patient.aiStatus} />
                     <span className={`badge ${pMeta.badgeClass}`}>
                       <span className="badge-dot" />
@@ -178,6 +180,12 @@ export default function AIAnalysisPage() {
                 </div>
 
                 <div className="card-body" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                  {patient.aiWarningReason && (
+                    <div style={{ fontSize: '0.86rem', color: 'var(--color-primary)', fontWeight: 500 }}>
+                      <strong>Warning basis:</strong> {patient.aiWarningReason}
+                    </div>
+                  )}
+
                   {patient.aiStatus === 'Failed' ? (
                     <div className="alert alert--warning" role="status">
                       <AlertTriangle size={17} style={{ flexShrink: 0, marginTop: '2px' }} />

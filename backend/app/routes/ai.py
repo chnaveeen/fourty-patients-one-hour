@@ -61,6 +61,10 @@ class AISummaryResponse(BaseModel):
     missing_information: list[str]
     unclear_or_contradictory: list[str] = Field(default_factory=list)
     ai_flags: list[str] = Field(default_factory=list)
+    warning_category: str = "AI Analysis Pending/Failed"
+    warning_reason: str | None = None
+    warning_evidence: list[str] = Field(default_factory=list)
+    suggested_review_rank: int | None = None
     source_language: str
     target_language: str | None
     translated_summary: str | None

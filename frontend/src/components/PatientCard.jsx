@@ -1,21 +1,12 @@
 import { Link } from 'react-router-dom';
-import { AlertTriangle, Clock, Eye, Flag, ShieldCheck, Sparkles, UserCheck } from 'lucide-react';
+import { AlertTriangle, Clock, Eye, ShieldCheck, UserCheck } from 'lucide-react';
+import AIWarningBadge from './AIWarningBadge';
 import PriorityBadge from './PriorityBadge';
 import {
   formatRelativeMinutes,
   getMissingPatientFields,
   getReassessmentStatus,
 } from '../utils/clinicalHelpers';
-
-function AIStatusMini({ status }) {
-  if (status === 'Completed') {
-    return <span className="badge badge--success">AI Ready</span>;
-  }
-  if (status === 'Failed') {
-    return <span className="badge badge--danger">AI Unavailable</span>;
-  }
-  return <span className="badge badge--routine">AI {status || 'Pending'}</span>;
-}
 
 export default function PatientCard({
   patient,
@@ -25,11 +16,18 @@ export default function PatientCard({
 }) {
   const missingFields = getMissingPatientFields(patient);
   const reassess = getReassessmentStatus(patient, Date.now(), reassessIntervals);
-  const aiFlags = patient.aiFlags || patient.aiSummary?.aiFlags || [];
+  const isEmergencyWarning = patient.aiWarningCategory === 'Potential Emergency Warning';
+  const evidence =
+    patient.aiWarningEvidence?.length > 0
+      ? patient.aiWarningEvidence
+      : patient.aiFlags || [];
 
   return (
-    <article className="card" style={{ padding: '16px' }}>
-      <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '10px', marginBottom: '8px' }}>
+    <article
+      className={`card ${isEmergencyWarning ? 'card--emergency-warning' : ''}`}
+      style={{ padding: '16px' }}
+    >
+      <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '8px', marginBottom: '8px', flexWrap: 'wrap' }}>
         <div style={{ minWidth: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
             <Link
@@ -51,38 +49,43 @@ export default function PatientCard({
         <PriorityBadge priority={patient.clinicalPriority} />
       </div>
 
-      <p style={{ margin: '0 0 12px', fontSize: '0.95rem', fontWeight: 600, color: 'var(--color-primary)' }}>
+      <p style={{ margin: '0 0 10px', fontSize: '0.95rem', fontWeight: 600, color: 'var(--color-primary)' }}>
         {patient.chiefComplaint || 'Main complaint not recorded'}
       </p>
 
+      {/* AI Emergency Warning Section */}
       <div
         style={{
           display: 'grid',
-          gap: '8px',
+          gap: '6px',
           padding: '10px 12px',
-          background: 'var(--color-surface-muted)',
+          background: isEmergencyWarning ? '#FEF2F2' : 'var(--color-surface-muted)',
           borderRadius: 'var(--radius-md)',
-          border: '1px solid var(--color-border)',
+          border: `1px solid ${isEmergencyWarning ? '#FECACA' : 'var(--color-border)'}`,
           fontSize: '0.84rem',
           marginBottom: '12px',
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontWeight: 600 }}>
-            <Sparkles size={14} color="#2563EB" />
-            AI Status:
-          </span>
-          <AIStatusMini status={patient.aiStatus} />
+          <AIWarningBadge category={patient.aiWarningCategory} compact />
+          {patient.aiSuggestedPosition != null && (
+            <span className="badge badge--neutral tabular-nums" style={{ fontSize: '0.72rem' }}>
+              Suggested review #{patient.aiSuggestedPosition}
+            </span>
+          )}
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-          <Flag size={14} color={aiFlags.length > 0 ? '#D97706' : '#64748B'} />
-          <span>
-            {aiFlags.length > 0
-              ? `AI flags: ${aiFlags[0]}${aiFlags.length > 1 ? ` (+${aiFlags.length - 1})` : ''}`
-              : 'No AI information flags'}
-          </span>
-        </div>
+        {patient.aiWarningReason && (
+          <div style={{ color: isEmergencyWarning ? '#7F1D1D' : 'var(--color-text-primary)', fontWeight: 500 }}>
+            <strong>Reason:</strong> {patient.aiWarningReason}
+          </div>
+        )}
+
+        {evidence.length > 0 && (
+          <div style={{ fontSize: '0.8rem', color: 'var(--color-text-secondary)' }}>
+            <strong>Documented info:</strong> {evidence.slice(0, 2).join(' · ')}
+          </div>
+        )}
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: missingFields.length > 0 ? '#B45309' : '#0F766E', fontWeight: 600 }}>
           <AlertTriangle size={14} />
@@ -101,7 +104,7 @@ export default function PatientCard({
         <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
           <Clock size={14} color={reassess.status === 'overdue' ? '#DC2626' : '#64748B'} />
           <span>
-            <strong>Status:</strong> {patient.reviewStatus || 'Awaiting Staff Assessment'}
+            <strong>Review status:</strong> {patient.reviewStatus || 'Awaiting Staff Assessment'}
           </span>
         </div>
       </div>

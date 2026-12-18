@@ -4,23 +4,13 @@ import {
   ChevronLeft,
   ChevronRight,
   Eye,
-  Flag,
   ShieldCheck,
   Users,
 } from 'lucide-react';
+import AIWarningBadge from './AIWarningBadge';
 import EmptyState from './EmptyState';
 import PriorityBadge from './PriorityBadge';
-import { getMissingPatientFields } from '../utils/clinicalHelpers';
-
-function AIStatusLabel({ status }) {
-  if (status === 'Completed') {
-    return <span className="badge badge--success">Ready</span>;
-  }
-  if (status === 'Failed') {
-    return <span className="badge badge--danger">Unavailable</span>;
-  }
-  return <span className="badge badge--routine">{status || 'Pending'}</span>;
-}
+import { formatVitalCompact, getMissingPatientFields } from '../utils/clinicalHelpers';
 
 export default function PatientTable({
   patients,
@@ -29,6 +19,7 @@ export default function PatientTable({
   onPageChange,
   onEditCategory,
   canAssignPriority = false,
+  showSuggestedOrder = false,
   density = 'comfortable',
   onResetFilters,
 }) {
@@ -50,65 +41,77 @@ export default function PatientTable({
         <table className={`data-table ${density === 'compact' ? 'data-table--compact' : ''}`}>
           <thead>
             <tr>
-              <th>Patient ID</th>
-              <th>Patient name</th>
-              <th>Age</th>
-              <th>Chief complaint</th>
-              <th>AI information flag</th>
-              <th>Missing information</th>
-              <th>Staff-assigned priority</th>
-              <th>Assigned doctor/nurse</th>
-              <th>Review status</th>
+              <th>Patient</th>
+              <th>Complaint &amp; Documented Info</th>
+              <th>AI Emergency Warning &amp; Reason</th>
+              <th>Missing</th>
+              <th>Staff Priority</th>
+              <th>Staff &amp; Status</th>
               <th style={{ textAlign: 'right' }}>Action</th>
             </tr>
           </thead>
           <tbody>
-            {patients.map((patient) => {
+            {patients.map((patient, idx) => {
               const missing = getMissingPatientFields(patient);
-              const aiFlags = patient.aiFlags || patient.aiSummary?.aiFlags || [];
+              const isEmergency = patient.aiWarningCategory === 'Potential Emergency Warning';
+              const latestVital = patient.vitalsHistory?.[0];
+              const evidence =
+                patient.aiWarningEvidence?.length > 0
+                  ? patient.aiWarningEvidence
+                  : patient.aiFlags || [];
 
               return (
-                <tr key={patient.id}>
-                  <td>
-                    <Link
-                      to={`/patients/${patient.id}`}
-                      className="tabular-nums"
-                      style={{ fontWeight: 700, color: 'var(--color-primary)' }}
-                    >
-                      {patient.id}
-                    </Link>
-                  </td>
-
-                  <td style={{ fontWeight: 600 }}>{patient.displayName}</td>
-
-                  <td className="tabular-nums">
-                    {patient.age !== null && patient.age !== undefined ? (
-                      <span>
-                        {patient.age}
-                        {patient.sex ? ` · ${patient.sex[0]}` : ''}
-                      </span>
-                    ) : (
-                      <span className="badge badge--warning">Missing</span>
-                    )}
-                  </td>
-
-                  <td style={{ maxWidth: '210px' }}>
-                    <div style={{ fontWeight: 500, color: 'var(--color-text-primary)' }}>
-                      {patient.chiefComplaint || 'Not recorded'}
+                <tr key={patient.id} className={isEmergency ? 'tr--emergency-warning' : ''}>
+                  <td style={{ width: '13%' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                      {showSuggestedOrder && (
+                        <span className="badge badge--neutral tabular-nums" style={{ fontSize: '0.7rem', padding: '2px 6px' }}>
+                          #{patient.aiSuggestedPosition || idx + 1}
+                        </span>
+                      )}
+                      <Link
+                        to={`/patients/${patient.id}`}
+                        className="tabular-nums"
+                        style={{ fontWeight: 700, color: 'var(--color-primary)' }}
+                      >
+                        {patient.id}
+                      </Link>
+                    </div>
+                    <div style={{ fontWeight: 600, fontSize: '0.82rem', marginTop: '2px' }}>
+                      {patient.displayName}
+                    </div>
+                    <div className="tabular-nums" style={{ fontSize: '0.76rem', color: 'var(--color-text-secondary)' }}>
+                      {patient.age !== null && patient.age !== undefined
+                        ? `${patient.age}y${patient.sex ? ` · ${patient.sex[0]}` : ''}`
+                        : 'Age missing'}
                     </div>
                   </td>
 
-                  <td style={{ maxWidth: '200px' }}>
+                  <td style={{ width: '18%' }}>
+                    <div style={{ fontWeight: 600, color: 'var(--color-text-primary)', lineHeight: 1.3 }}>
+                      {patient.chiefComplaint || 'Not recorded'}
+                    </div>
+                    <div style={{ fontSize: '0.75rem', color: 'var(--color-text-secondary)', marginTop: '3px', lineHeight: 1.3 }}>
+                      {latestVital
+                        ? formatVitalCompact(latestVital)
+                        : patient.symptoms?.length > 0
+                          ? `Symptoms: ${patient.symptoms.slice(0, 2).join(', ')}`
+                          : 'No vital readings recorded'}
+                    </div>
+                  </td>
+
+                  <td style={{ width: '23%' }}>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-start' }}>
-                      <AIStatusLabel status={patient.aiStatus} />
-                      {aiFlags.length > 0 && (
+                      <AIWarningBadge category={patient.aiWarningCategory} compact />
+                      {(patient.aiWarningReason || evidence.length > 0) && (
                         <span
-                          className="badge badge--warning"
-                          title={aiFlags.join(' | ')}
-                          style={{ whiteSpace: 'normal', textAlign: 'left', lineHeight: 1.25 }}
+                          style={{
+                            fontSize: '0.76rem',
+                            color: isEmergency ? '#7F1D1D' : 'var(--color-text-secondary)',
+                            lineHeight: 1.3,
+                          }}
                         >
-                          <Flag size={11} style={{ flexShrink: 0 }} />
-                          {aiFlags.length} flag{aiFlags.length > 1 ? 's' : ''}
+                          {patient.aiWarningReason || evidence[0]}
                         </span>
                       )}
                     </div>
@@ -129,40 +132,47 @@ export default function PatientTable({
                   </td>
 
                   <td>
-                    <PriorityBadge priority={patient.clinicalPriority} />
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-start' }}>
+                      <PriorityBadge priority={patient.clinicalPriority} />
+                      {patient.aiSuggestedPosition != null && (
+                        <span style={{ fontSize: '0.72rem', color: 'var(--color-text-secondary)' }}>
+                          AI order #{patient.aiSuggestedPosition} (advisory)
+                        </span>
+                      )}
+                    </div>
                   </td>
 
                   <td>
-                    {patient.assignedStaff ? (
-                      <span>{patient.assignedStaff}</span>
-                    ) : (
-                      <span style={{ color: 'var(--color-text-secondary)', fontSize: '0.82rem' }}>
-                        Unassigned
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-start' }}>
+                      <span style={{ fontSize: '0.8rem', fontWeight: 500 }}>
+                        {patient.assignedStaff || 'Unassigned'}
                       </span>
-                    )}
+                      <span className="badge badge--neutral" style={{ fontSize: '0.72rem' }}>
+                        {patient.reviewStatus || 'Awaiting Staff Assessment'}
+                      </span>
+                    </div>
                   </td>
 
-                  <td>
-                    <span className="badge badge--neutral">
-                      {patient.reviewStatus || 'Awaiting Staff Assessment'}
-                    </span>
-                  </td>
-
-                  <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                    <div style={{ display: 'inline-flex', gap: '6px' }}>
+                  <td style={{ textAlign: 'right' }}>
+                    <div style={{ display: 'inline-flex', gap: '4px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
                       {canAssignPriority && onEditCategory && (
                         <button
                           type="button"
                           className="btn btn-outline btn-sm"
+                          style={{ padding: '6px 8px', minHeight: '36px' }}
                           onClick={() => onEditCategory(patient)}
                           title="Assign staff-controlled clinical priority"
                         >
-                          <ShieldCheck size={14} />
+                          <ShieldCheck size={13} />
                           Priority
                         </button>
                       )}
-                      <Link to={`/patients/${patient.id}`} className="btn btn-secondary btn-sm">
-                        <Eye size={14} />
+                      <Link
+                        to={`/patients/${patient.id}`}
+                        className="btn btn-secondary btn-sm"
+                        style={{ padding: '6px 10px', minHeight: '36px' }}
+                      >
+                        <Eye size={13} />
                         View
                       </Link>
                     </div>

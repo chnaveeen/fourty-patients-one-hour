@@ -102,12 +102,13 @@ export function AppProvider({ children }) {
         notificationsApi.list(),
         queueApi.arrivalStats(60),
       ]);
-      setNotifications((notifRes?.items || []).map(mapBackendNotificationToUi));
-      setArrivalStats(statsRes?.buckets || []);
-    } catch {
-      // Ignore background refresh error when primary operation succeeded
-    }
-  }, []);
+        const mapped = (notifRes?.items || []).map(mapBackendNotificationToUi);
+        setNotifications(mapped);
+        setArrivalStats(statsRes?.buckets || []);
+      } catch {
+        // Ignore background refresh error when primary operation succeeded
+      }
+    }, []);
 
   const loadWorkspaceData = useCallback(
     async (userObj) => {
@@ -553,7 +554,32 @@ export function AppProvider({ children }) {
     if (!currentUser || !hasPendingAI) return undefined;
     const timer = setInterval(async () => {
       try {
-        const queueRes = await queueApi.snapshot();
+        const [queueRes, notifRes] = await Promise.all([
+          queueApi.snapshot(),
+          notificationsApi.list().catch(() => null),
+        ]);
+        if (notifRes?.items) {
+          const mappedNotifs = notifRes.items.map(mapBackendNotificationToUi);
+          setNotifications((prevNotifs) => {
+            const prevIds = new Set(prevNotifs.map((n) => n.id));
+            mappedNotifs
+              .filter(
+                (n) =>
+                  !prevIds.has(n.id) &&
+                  !n.acknowledged &&
+                  n.notificationType === 'AI_EMERGENCY_WARNING'
+              )
+              .forEach((n) => {
+                addToast({
+                  title: n.title,
+                  message: n.message,
+                  type: 'error',
+                  duration: 6000,
+                });
+              });
+            return mappedNotifs;
+          });
+        }
         setPatients((prev) => {
           const prevMap = new Map(prev.map((p) => [p.id, p]));
           return (queueRes?.items || []).map((bp) => {
@@ -575,7 +601,7 @@ export function AppProvider({ children }) {
       }
     }, 2500);
     return () => clearInterval(timer);
-  }, [currentUser, hasPendingAI, staffList]);
+  }, [addToast, currentUser, hasPendingAI, staffList]);
 
   const createStaffMember = useCallback(
     async (staffPayload) => {

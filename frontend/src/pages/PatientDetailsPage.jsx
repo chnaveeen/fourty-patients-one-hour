@@ -16,6 +16,7 @@ import {
   UserCheck,
 } from 'lucide-react';
 import AISummaryPanel from '../components/AISummaryPanel';
+import AIWarningBadge from '../components/AIWarningBadge';
 import AuditTable from '../components/AuditTable';
 import CategoryEditModal from '../components/CategoryEditModal';
 import EmptyState from '../components/EmptyState';
@@ -328,6 +329,7 @@ export default function PatientDetailsPage() {
                   {patient.displayName}
                 </span>
                 <PriorityBadge priority={patient.clinicalPriority} />
+                <AIWarningBadge category={patient.aiWarningCategory} compact />
                 <span className="badge badge--neutral">{patient.reviewStatus || 'Awaiting Staff Assessment'}</span>
               </div>
 

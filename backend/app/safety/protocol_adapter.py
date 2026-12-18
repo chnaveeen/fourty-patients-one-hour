@@ -37,6 +37,36 @@ PROHIBITED_LINE_PATTERNS = re.compile(
 )
 
 
+from backend.app.safety.escalation import AI_WARNING_RANK_MAP
+
+ALLOWED_CLINICAL_WARNING_CATEGORIES = (
+    "Potential Emergency Warning",
+    "Urgent Staff Review Suggested",
+    "Additional Assessment Required",
+    "No AI Warning Identified",
+)
+
+
+def normalize_warning_category(raw_category: Any) -> str | None:
+    """Validate AI warning category strictly against the approved non-diagnostic categories."""
+    if not raw_category:
+        return None
+    cleaned = str(raw_category).strip()
+    for cat in ALLOWED_CLINICAL_WARNING_CATEGORIES:
+        if cleaned.lower() == cat.lower():
+            return cat
+    return None
+
+
+def pick_stricter_warning(gemini_cat: str | None, protocol_cat: str) -> str:
+    """Combine protocol rule evaluation and Gemini warning output safely without relaxing warnings."""
+    if gemini_cat is None:
+        return protocol_cat
+    g_rank = AI_WARNING_RANK_MAP.get(gemini_cat, 9)
+    p_rank = AI_WARNING_RANK_MAP.get(protocol_cat, 9)
+    return gemini_cat if g_rank < p_rank else protocol_cat
+
+
 def sanitize_analysis_items(raw_items: Any, *, max_items: int = 12) -> list[str]:
     """Normalize string arrays from Gemini output, deduplicating and excluding directive/diagnostic lines."""
     if isinstance(raw_items, str):

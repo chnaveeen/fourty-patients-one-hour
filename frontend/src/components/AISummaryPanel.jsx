@@ -13,6 +13,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import AIWarningBadge from './AIWarningBadge';
 import { formatDateTimeShort } from '../utils/clinicalHelpers';
 import { canApproveAISummary } from '../utils/permissions';
 
@@ -89,6 +90,13 @@ export default function AISummaryPanel({
   const patientReported = summary?.patientReportedInfo || [];
   const unclearItems = summary?.unclearOrContradictory || [];
   const aiFlags = summary?.aiFlags?.length > 0 ? summary.aiFlags : patient.aiFlags || [];
+  const warningCategory =
+    summary?.warningCategory || patient.aiWarningCategory || 'AI Analysis Pending/Failed';
+  const warningReason = summary?.warningReason || patient.aiWarningReason || '';
+  const warningEvidence =
+    summary?.warningEvidence?.length > 0
+      ? summary.warningEvidence
+      : patient.aiWarningEvidence || [];
 
   const handleRetry = async () => {
     if (!onRetry) return;
@@ -165,7 +173,50 @@ export default function AISummaryPanel({
       <div className="alert alert--info">
         <ShieldAlert size={18} style={{ flexShrink: 0, marginTop: '2px' }} />
         <div>
-          <strong>Staff Verification Required:</strong> AI-generated analysis assists clinical documentation only. It must not diagnose, prescribe, or assign clinical priority.
+          <strong>Staff Verification Required:</strong> AI-generated warnings and summaries assist documentation and queue awareness only. They do not diagnose, confirm clinical emergencies, prescribe treatment, or override staff clinical priority.
+        </div>
+      </div>
+
+      {/* Prominent AI Emergency Warning Box */}
+      <div
+        className={`alert ${
+          warningCategory === 'Potential Emergency Warning'
+            ? 'alert--danger'
+            : warningCategory === 'Urgent Staff Review Suggested' ||
+                warningCategory === 'Additional Assessment Required'
+              ? 'alert--warning'
+              : 'alert--info'
+        }`}
+        style={{ marginBottom: 0 }}
+        role="region"
+        aria-label="AI Emergency Warning Status"
+      >
+        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '6px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+            <AIWarningBadge category={warningCategory} />
+            {patient.aiSuggestedPosition != null && (
+              <span className="badge badge--neutral tabular-nums" style={{ fontSize: '0.75rem' }}>
+                Suggested review rank #{patient.aiSuggestedPosition} (advisory only)
+              </span>
+            )}
+          </div>
+          {warningReason && (
+            <div style={{ fontSize: '0.88rem', fontWeight: 500 }}>
+              <strong>Warning basis:</strong> {warningReason}
+            </div>
+          )}
+          {warningEvidence.length > 0 && (
+            <ul style={{ margin: '2px 0 0', paddingLeft: '18px', fontSize: '0.84rem' }}>
+              {warningEvidence.map((ev) => (
+                <li key={ev}>{ev}</li>
+              ))}
+            </ul>
+          )}
+          {warningCategory === 'No AI Warning Identified' && (
+            <div style={{ fontSize: '0.8rem', fontWeight: 600 }}>
+              No AI warning identified in available documentation — this does NOT indicate the patient is clinically safe or non-urgent.
+            </div>
+          )}
         </div>
       </div>
 

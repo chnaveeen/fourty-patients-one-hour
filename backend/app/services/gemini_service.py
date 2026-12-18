@@ -20,16 +20,23 @@ from backend.app.models.ai_summary import AISummary
 from backend.app.models.patient import Patient
 from backend.app.models.user import Staff
 from backend.app.models.vital_sign import VitalSign
+from backend.app.safety.escalation import (
+    AI_WARNING_RANK_MAP,
+    evaluate_documented_warning_signs,
+)
 from backend.app.safety.missing_data import compute_missing_patient_fields
 from backend.app.safety.protocol_adapter import (
     AI_SAFETY_DISCLAIMER,
     merge_missing_information,
+    normalize_warning_category,
+    pick_stricter_warning,
     redact_identifiable_fields,
     sanitize_analysis_items,
     sanitize_structured_extraction,
 )
 from backend.app.services.audit_service import record_audit_event
 from backend.app.services.patient_service import get_patient_by_identifier
+from backend.app.services.queue_service import create_notification_if_absent
 
 logger = logging.getLogger("forty_patients_api.gemini")
 
@@ -41,21 +48,27 @@ AI_TEMPORARY_UNAVAILABLE_MSG = (
 )
 
 INTAKE_SYSTEM_INSTRUCTION = (
-    "You are a hospital administrative intake documentation assistant. "
-    "Analyse ONLY the de-identified documented patient information provided. "
+    "You are a hospital administrative intake documentation and warning-recognition assistant. "
+    "Analyse ONLY the de-identified documented patient information provided across chief complaint, "
+    "symptoms, onset/duration, available vital signs, documented changes in condition, medical history, "
+    "allergies, medications, and observation notes. "
     "STRICT SAFETY RULES: "
-    "1. Do NOT diagnose conditions or suggest differential diagnoses. "
+    "1. Do NOT diagnose conditions, confirm a clinical emergency diagnosis, or suggest differential diagnoses. "
     "2. Do NOT prescribe or recommend medications or clinical treatments. "
-    "3. Do NOT assign clinical urgency, triage priority, or queue ordering. "
-    "4. Do NOT treat missing or unassessed information as normal; explicitly list missing details. "
-    "5. Do NOT invent information. Every AI observation requires qualified staff verification. "
+    "3. Do NOT assign clinical urgency, confirm triage priority, replace clinical assessment, or override approved protocols. "
+    "4. Do NOT treat missing or unassessed information as negative or normal; explicitly list missing details. "
+    "5. A lack of warning signs does NOT mean the patient is clinically safe or non-urgent. "
+    "6. Do NOT invent information or emergency thresholds; rely strictly on documented facts and validated rules. "
     "Return valid JSON only with keys: "
     "summary_text (string), "
+    "warning_category (one of exactly: 'Potential Emergency Warning', 'Urgent Staff Review Suggested', 'Additional Assessment Required', 'No AI Warning Identified'), "
+    "warning_reason (short factual sentence explaining the documented basis for the warning_category), "
+    "warning_evidence (array of specific documented observations/facts supporting the warning), "
     "documented_facts (array of short strings strictly from recorded intake/vitals fields), "
     "patient_reported_info (array of short strings explicitly reported by patient/carer), "
     "missing_information (array of short strings), "
     "unclear_or_contradictory (array of short strings highlighting vague or conflicting notes), "
-    "ai_flags (array of short neutral strings noting documented findings that may warrant prompt clinical review, never diagnoses or triage levels), "
+    "ai_flags (array of short neutral strings noting documented findings warranting prompt staff review), "
     "structured_extraction (object with keys: documented_symptoms, onset_and_duration, "
     "documented_history, documented_allergies, documented_medications, additional_context)."
 )
@@ -203,12 +216,15 @@ def generate_intake_summary(
     patient = get_patient_by_identifier(db, patient_identifier, include_archived=False)
     deterministic_missing = compute_missing_patient_fields(patient)
 
-    latest_vital = db.scalar(
-        select(VitalSign)
-        .where(VitalSign.patient_id == patient.id)
-        .order_by(VitalSign.recorded_at.desc(), VitalSign.id.desc())
-        .limit(1)
+    recent_vitals = list(
+        db.scalars(
+            select(VitalSign)
+            .where(VitalSign.patient_id == patient.id)
+            .order_by(VitalSign.recorded_at.desc(), VitalSign.id.desc())
+            .limit(3)
+        ).all()
     )
+    latest_vital = recent_vitals[0] if recent_vitals else None
 
     combined_notes = raw_notes
     if not combined_notes and patient.additional_observations:
@@ -217,20 +233,23 @@ def generate_intake_summary(
     deidentified_complaint = redact_identifiable_fields(patient.chief_complaint, patient) or patient.chief_complaint
     deidentified_history = redact_identifiable_fields(patient.medical_history, patient)
 
-    vitals_context = None
-    if latest_vital is not None:
-        vitals_context = {
-            "heart_rate": latest_vital.heart_rate,
-            "systolic_bp": latest_vital.systolic_bp,
-            "diastolic_bp": latest_vital.diastolic_bp,
-            "respiratory_rate": latest_vital.respiratory_rate,
-            "spo2": latest_vital.spo2,
-            "temperature": latest_vital.temperature,
-            "pain_score": latest_vital.pain_score,
-            "consciousness": latest_vital.consciousness,
-            "flagged_parameters": latest_vital.flagged_parameters or [],
-            "missing_parameters": latest_vital.missing_parameters or [],
+    vitals_history_ctx = [
+        {
+            "recorded_at": v.recorded_at.isoformat() if v.recorded_at else None,
+            "heart_rate": v.heart_rate,
+            "systolic_bp": v.systolic_bp,
+            "diastolic_bp": v.diastolic_bp,
+            "respiratory_rate": v.respiratory_rate,
+            "spo2": v.spo2,
+            "temperature": v.temperature,
+            "pain_score": v.pain_score,
+            "consciousness": v.consciousness,
+            "flagged_parameters": v.flagged_parameters or [],
+            "missing_parameters": v.missing_parameters or [],
         }
+        for v in recent_vitals
+    ]
+    vitals_context = vitals_history_ctx[0] if vitals_history_ctx else None
 
     intake_context = {
         "patient_code": patient.patient_code,
@@ -245,14 +264,17 @@ def generate_intake_summary(
         "medication_status": patient.medication_status,
         "current_medications": patient.current_medications or [],
         "latest_vitals": vitals_context or "NOT RECORDED",
+        "recent_vitals_history": vitals_history_ctx,
         "source_language": source_language,
         "additional_intake_notes": deidentified_notes,
         "known_missing_fields": deterministic_missing,
     }
 
     prompt = (
-        "Analyse and extract documented intake facts from the following de-identified patient intake payload. "
-        "Distinguish documented_facts, patient_reported_info, missing_information, unclear_or_contradictory, and ai_flags. "
+        "Analyse documented intake facts, vital observations, and documented changes in condition "
+        "from the following de-identified patient intake payload. "
+        "Classify warning_category using validated documentation warning categories, cite warning_evidence, "
+        "and distinguish documented_facts, patient_reported_info, missing_information, unclear_or_contradictory, and ai_flags. "
         "Do not infer unrecorded values as normal and never assign clinical priority or diagnosis.\n\n"
         f"{json.dumps(intake_context, ensure_ascii=False)}"
     )
@@ -314,6 +336,31 @@ def generate_intake_summary(
             if flag_text not in ai_flags:
                 ai_flags.append(flag_text)
 
+    # Combine validated institutional warning rules with sanitized Gemini warning recognition
+    protocol_eval = evaluate_documented_warning_signs(patient, latest_vital)
+    gemini_warning_cat = normalize_warning_category(parsed.get("warning_category"))
+    final_warning_category = pick_stricter_warning(
+        gemini_warning_cat, protocol_eval["warning_category"]
+    )
+    gemini_evidence = sanitize_analysis_items(parsed.get("warning_evidence"))
+    merged_evidence = list(
+        dict.fromkeys((protocol_eval.get("warning_evidence") or []) + gemini_evidence)
+    )
+    gemini_reason_raw = str(parsed.get("warning_reason") or "").strip()
+    if final_warning_category == protocol_eval["warning_category"] and protocol_eval.get("warning_reason"):
+        final_warning_reason = protocol_eval["warning_reason"]
+        if gemini_reason_raw and gemini_reason_raw not in merged_evidence:
+            final_warning_reason = gemini_reason_raw if gemini_evidence else protocol_eval["warning_reason"]
+    else:
+        final_warning_reason = gemini_reason_raw or protocol_eval.get("warning_reason")
+
+    if final_warning_category == "Potential Emergency Warning":
+        for ev in merged_evidence[:2]:
+            if ev not in ai_flags:
+                ai_flags.insert(0, ev)
+
+    suggested_rank = AI_WARNING_RANK_MAP.get(final_warning_category, 4)
+
     prev_max_ver = db.scalar(
         select(func.max(AISummary.version_number)).where(AISummary.patient_id == patient.id)
     ) or 0
@@ -327,6 +374,10 @@ def generate_intake_summary(
         missing_information=merged_missing,
         unclear_or_contradictory=unclear_or_contradictory,
         ai_flags=ai_flags,
+        warning_category=final_warning_category,
+        warning_reason=final_warning_reason,
+        warning_evidence=merged_evidence,
+        suggested_review_rank=suggested_rank,
         source_language=source_language.strip() or "en",
         model_name=settings.gemini_model,
         safety_disclaimer=AI_SAFETY_DISCLAIMER,
@@ -340,7 +391,51 @@ def generate_intake_summary(
     db.add(summary)
     patient.ai_status = "Completed"
     patient.ai_flags = ai_flags
+    patient.ai_warning_category = final_warning_category
+    patient.ai_warning_reason = final_warning_reason
+    patient.ai_warning_evidence = merged_evidence
+    patient.ai_suggested_rank = suggested_rank
     db.flush()
+
+    if final_warning_category in ("Potential Emergency Warning", "Urgent Staff Review Suggested"):
+        is_emerg = final_warning_category == "Potential Emergency Warning"
+        notif_type = "AI_EMERGENCY_WARNING" if is_emerg else "AI_URGENT_WARNING"
+        notif_title = (
+            f"Potential Emergency Warning — {patient.patient_code}"
+            if is_emerg
+            else f"Urgent Staff Review Suggested — {patient.patient_code}"
+        )
+        notif_msg = final_warning_reason or (
+            merged_evidence[0]
+            if merged_evidence
+            else "Documented intake findings require immediate clinical staff verification."
+        )
+        create_notification_if_absent(
+            db,
+            patient=patient,
+            notification_type=notif_type,
+            title=notif_title,
+            message=notif_msg,
+            severity="high" if is_emerg else "medium",
+            commit=False,
+        )
+        record_audit_event(
+            db,
+            event_type="AI_EMERGENCY_WARNING_RAISED" if is_emerg else "AI_URGENT_WARNING_RAISED",
+            target_type="patient",
+            staff_id=actor.id if actor else None,
+            actor_username=actor.username if actor else "system",
+            actor_role=actor.role if actor else "System",
+            target_id=patient.patient_code,
+            patient_id=patient.id,
+            details={
+                "warning_category": final_warning_category,
+                "warning_reason": final_warning_reason,
+                "evidence": merged_evidence,
+            },
+            ip_address=ip_address,
+            commit=False,
+        )
 
     record_audit_event(
         db,
@@ -356,6 +451,7 @@ def generate_intake_summary(
             "model_name": summary.model_name,
             "status": summary.status,
             "job_status": "Completed",
+            "warning_category": final_warning_category,
             "version_number": summary.version_number,
             "is_approved": summary.is_approved,
             "missing_count": len(merged_missing),
@@ -406,6 +502,9 @@ def _run_background_ai_job(
             actor = db.scalar(select(Staff).where(Staff.id == actor_id)) if actor_id else None
             if patient is not None:
                 patient.ai_status = "Failed"
+                patient.ai_warning_category = "AI Analysis Pending/Failed"
+                patient.ai_warning_reason = err_msg
+                patient.ai_suggested_rank = 4
                 existing_failed = db.scalar(
                     select(AISummary)
                     .where(AISummary.patient_id == patient.id, AISummary.job_status == "Failed")
@@ -428,6 +527,10 @@ def _run_background_ai_job(
                         missing_information=compute_missing_patient_fields(patient),
                         unclear_or_contradictory=[],
                         ai_flags=[],
+                        warning_category="AI Analysis Pending/Failed",
+                        warning_reason=err_msg,
+                        warning_evidence=[],
+                        suggested_review_rank=4,
                         source_language="en",
                         model_name=get_settings().gemini_model,
                         safety_disclaimer=AI_SAFETY_DISCLAIMER,

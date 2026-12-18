@@ -13,6 +13,7 @@ import CategoryEditModal from '../components/CategoryEditModal';
 import LoadingSpinner from '../components/LoadingSpinner';
 import PatientCard from '../components/PatientCard';
 import PatientTable from '../components/PatientTable';
+import PotentialEmergencyPanel from '../components/PotentialEmergencyPanel';
 import StatCard from '../components/StatCard';
 import { useApp } from '../hooks/useApp';
 import { getPriorityMeta } from '../utils/clinicalHelpers';
@@ -23,11 +24,13 @@ export default function DashboardPage() {
     currentUser,
     patients,
     staffList,
+    notifications,
     metrics,
     preferences,
     dataLoading,
     refreshData,
     assignClinicalPriority,
+    acknowledgeNotification,
   } = useApp();
   const navigate = useNavigate();
   const [editingPatient, setEditingPatient] = useState(null);
@@ -58,7 +61,7 @@ export default function DashboardPage() {
         <div>
           <h2 className="page-title">Hospital Casualty Dashboard</h2>
           <p className="page-description">
-            Live clinical queue status, staff assessments, and automatic background AI readiness.
+            Live clinical queue status, potential emergency warnings, and staff priority coordination.
           </p>
         </div>
 
@@ -73,6 +76,15 @@ export default function DashboardPage() {
           </Link>
         </div>
       </div>
+
+      {/* Dedicated Potential Emergency Warnings Section */}
+      <PotentialEmergencyPanel
+        patients={patients}
+        notifications={notifications}
+        canAssignPriority={canPrioritise}
+        onEditPriority={setEditingPatient}
+        onAcknowledgeNotification={acknowledgeNotification}
+      />
 
       {dataLoading && patients.length === 0 ? (
         <div className="card" style={{ marginBottom: '18px' }}>

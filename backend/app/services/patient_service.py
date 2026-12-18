@@ -57,6 +57,10 @@ def to_patient_response(patient: Patient) -> PatientResponse:
         review_status=patient.review_status or "Awaiting Staff Assessment",
         ai_status=patient.ai_status or "Pending",
         ai_flags=patient.ai_flags or [],
+        ai_warning_category=patient.ai_warning_category or "AI Analysis Pending/Failed",
+        ai_warning_reason=patient.ai_warning_reason,
+        ai_warning_evidence=patient.ai_warning_evidence or [],
+        ai_suggested_rank=patient.ai_suggested_rank,
         assigned_staff_id=patient.assigned_staff_id,
         last_reassessment_at=patient.last_reassessment_at,
         missing_fields=compute_missing_patient_fields(patient),
@@ -205,6 +209,10 @@ def create_patient(
         review_status=payload.review_status or "Awaiting Staff Assessment",
         ai_status="Pending",
         ai_flags=[],
+        ai_warning_category="AI Analysis Pending/Failed",
+        ai_warning_reason=None,
+        ai_warning_evidence=[],
+        ai_suggested_rank=4,
         assigned_staff_id=payload.assigned_staff_id,
     )
     db.add(patient)

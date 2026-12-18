@@ -183,6 +183,10 @@ class PatientResponse(BaseModel):
     review_status: str = "Awaiting Staff Assessment"
     ai_status: str = "Pending"
     ai_flags: list[str] = Field(default_factory=list)
+    ai_warning_category: str = "AI Analysis Pending/Failed"
+    ai_warning_reason: str | None = None
+    ai_warning_evidence: list[str] = Field(default_factory=list)
+    ai_suggested_rank: int | None = None
     assigned_staff_id: int | None
     last_reassessment_at: datetime | None = None
     missing_fields: list[str] = Field(default_factory=list)
