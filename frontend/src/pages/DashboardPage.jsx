@@ -16,7 +16,7 @@ import PatientTable from '../components/PatientTable';
 import PotentialEmergencyPanel from '../components/PotentialEmergencyPanel';
 import StatCard from '../components/StatCard';
 import { useApp } from '../hooks/useApp';
-import { getPriorityMeta } from '../utils/clinicalHelpers';
+import { sortQueuePatients } from '../utils/clinicalHelpers';
 import { canAssignClinicalPriority } from '../utils/permissions';
 
 export default function DashboardPage() {
@@ -38,21 +38,7 @@ export default function DashboardPage() {
   const canPrioritise = canAssignClinicalPriority(currentUser?.role);
 
   const currentQueuePreview = useMemo(() => {
-    return [...patients]
-      .sort((a, b) => {
-        const aDone = a.reviewStatus === 'Completed' ? 1 : 0;
-        const bDone = b.reviewStatus === 'Completed' ? 1 : 0;
-        if (aDone !== bDone) return aDone - bDone;
-
-        const aMeta = getPriorityMeta(a.clinicalPriority);
-        const bMeta = getPriorityMeta(b.clinicalPriority);
-        const aTier = aMeta.rank === 1 ? 1 : aMeta.rank === 0 ? 2 : aMeta.rank + 1;
-        const bTier = bMeta.rank === 1 ? 1 : bMeta.rank === 0 ? 2 : bMeta.rank + 1;
-        if (aTier !== bTier) return aTier - bTier;
-
-        return new Date(a.arrivalTime).getTime() - new Date(b.arrivalTime).getTime();
-      })
-      .slice(0, 8);
+    return sortQueuePatients(patients, 'staff').slice(0, 8);
   }, [patients]);
 
   return (

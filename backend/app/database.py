@@ -88,6 +88,68 @@ def _apply_safe_column_migrations(bind_engine: Engine) -> None:
                 if col_name not in existing_cols:
                     conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_ddl}"))
 
+    _backfill_legacy_patient_warnings(bind_engine)
+
+
+def _backfill_legacy_patient_warnings(bind_engine: Engine) -> None:
+    """
+    Evaluate pre-upgrade active patient rows that still hold the migration default warning category,
+    syncing immediate emergency alerts without altering failed AI jobs.
+    """
+    from datetime import datetime, timedelta, timezone
+    from sqlalchemy import or_, select
+    from backend.app.models.patient import Patient
+    from backend.app.models.vital_sign import VitalSign
+    from backend.app.safety.escalation import evaluate_documented_warning_signs
+    from backend.app.services.queue_service import create_notification_if_absent
+
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=10)
+    SessionFactory = sessionmaker(autocommit=False, autoflush=False, bind=bind_engine, future=True)
+    with SessionFactory() as db:
+        legacy_rows = db.scalars(
+            select(Patient).where(
+                Patient.is_archived.is_(False),
+                Patient.ai_status != "Failed",
+                Patient.ai_warning_category == "AI Analysis Pending/Failed",
+                or_(Patient.ai_status == "Completed", Patient.created_at < cutoff),
+            )
+        ).all()
+        changed = False
+        for patient in legacy_rows:
+            latest_vital = db.scalar(
+                select(VitalSign)
+                .where(VitalSign.patient_id == patient.id)
+                .order_by(VitalSign.recorded_at.desc(), VitalSign.id.desc())
+                .limit(1)
+            )
+            ev = evaluate_documented_warning_signs(patient, latest_vital)
+            patient.ai_warning_category = ev["warning_category"]
+            patient.ai_warning_reason = ev["warning_reason"]
+            patient.ai_warning_evidence = ev["warning_evidence"]
+            patient.ai_suggested_rank = ev["suggested_review_rank"]
+            changed = True
+            if ev["warning_category"] in (
+                "Potential Emergency Warning",
+                "Urgent Staff Review Suggested",
+            ):
+                is_emerg = ev["warning_category"] == "Potential Emergency Warning"
+                create_notification_if_absent(
+                    db,
+                    patient=patient,
+                    notification_type="AI_EMERGENCY_WARNING" if is_emerg else "AI_URGENT_WARNING",
+                    title=(
+                        f"Potential Emergency Warning — {patient.patient_code}"
+                        if is_emerg
+                        else f"Urgent Staff Review Suggested — {patient.patient_code}"
+                    ),
+                    message=ev["warning_reason"]
+                    or "Documented findings require qualified staff review.",
+                    severity="high" if is_emerg else "medium",
+                    commit=False,
+                )
+        if changed:
+            db.commit()
+
 
 def get_db() -> Generator[Session, None, None]:
     """FastAPI dependency yielding a scoped SQLAlchemy database session."""

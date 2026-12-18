@@ -9,9 +9,8 @@ import PotentialEmergencyPanel from '../components/PotentialEmergencyPanel';
 import SearchBar from '../components/SearchBar';
 import { useApp } from '../hooks/useApp';
 import {
-  getAIWarningMeta,
-  getPriorityMeta,
   getReassessmentStatus,
+  sortQueuePatients,
 } from '../utils/clinicalHelpers';
 import { canAssignClinicalPriority } from '../utils/permissions';
 
@@ -104,29 +103,7 @@ export default function PatientQueuePage() {
       return true;
     });
 
-    list.sort((a, b) => {
-      const aDone = a.reviewStatus === 'Completed' ? 1 : 0;
-      const bDone = b.reviewStatus === 'Completed' ? 1 : 0;
-      if (aDone !== bDone) return aDone - bDone;
-
-      if (orderMode === 'ai_suggested') {
-        const aWarnRank = getAIWarningMeta(a.aiWarningCategory).rank;
-        const bWarnRank = getAIWarningMeta(b.aiWarningCategory).rank;
-        if (aWarnRank !== bWarnRank) return aWarnRank - bWarnRank;
-        return new Date(a.arrivalTime).getTime() - new Date(b.arrivalTime).getTime();
-      }
-
-      // Default: Staff-controlled clinical priority & arrival time (never auto-replaced by AI)
-      const aMeta = getPriorityMeta(a.clinicalPriority);
-      const bMeta = getPriorityMeta(b.clinicalPriority);
-      const aTier = aMeta.rank === 1 ? 1 : aMeta.rank === 0 ? 2 : aMeta.rank + 1;
-      const bTier = bMeta.rank === 1 ? 1 : bMeta.rank === 0 ? 2 : bMeta.rank + 1;
-      if (aTier !== bTier) return aTier - bTier;
-
-      return new Date(a.arrivalTime).getTime() - new Date(b.arrivalTime).getTime();
-    });
-
-    return list;
+    return sortQueuePatients(list, orderMode);
   }, [patients, search, activeFilter, orderMode, preferences.reassessIntervals]);
 
   const totalPages = Math.max(1, Math.ceil(filteredAndSorted.length / PAGE_SIZE));

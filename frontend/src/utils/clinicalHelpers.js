@@ -53,6 +53,45 @@ export function getAIWarningMeta(category) {
   return AI_WARNING_META[category] || AI_WARNING_META['AI Analysis Pending/Failed'];
 }
 
+/**
+ * Computes deterministic line-wise queue ordering:
+ * Emergency -> Urgent -> Additional Assessment -> Normal/Routine -> Completed.
+ * Explicit Staff Clinical Priority always takes precedence over AI-suggested warning order.
+ */
+export function sortQueuePatients(patients = [], orderMode = 'staff') {
+  return [...patients].sort((a, b) => {
+    const aDone = a.reviewStatus === 'Completed' ? 1 : 0;
+    const bDone = b.reviewStatus === 'Completed' ? 1 : 0;
+    if (aDone !== bDone) return aDone - bDone;
+
+    if (orderMode === 'ai_suggested') {
+      const aWarnRank = getAIWarningMeta(a.aiWarningCategory).rank;
+      const bWarnRank = getAIWarningMeta(b.aiWarningCategory).rank;
+      if (aWarnRank !== bWarnRank) return aWarnRank - bWarnRank;
+      return new Date(a.arrivalTime).getTime() - new Date(b.arrivalTime).getTime();
+    }
+
+    const aMeta = getPriorityMeta(a.clinicalPriority);
+    const bMeta = getPriorityMeta(b.clinicalPriority);
+
+    const getLineRank = (p, pMeta) => {
+      if (pMeta.rank >= 1) return pMeta.rank * 10;
+      const warnCat = p.aiWarningCategory || 'AI Analysis Pending/Failed';
+      if (warnCat === 'Potential Emergency Warning') return 15;
+      if (warnCat === 'Urgent Staff Review Suggested') return 25;
+      if (warnCat === 'Additional Assessment Required') return 35;
+      if (warnCat === 'No AI Warning Identified') return 45;
+      return 38;
+    };
+
+    const aTier = getLineRank(a, aMeta);
+    const bTier = getLineRank(b, bMeta);
+    if (aTier !== bTier) return aTier - bTier;
+
+    return new Date(a.arrivalTime).getTime() - new Date(b.arrivalTime).getTime();
+  });
+}
+
 export const REVIEW_STATUSES = [
   'Awaiting Staff Assessment',
   'Staff Review Required',

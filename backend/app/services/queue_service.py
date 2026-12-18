@@ -628,16 +628,27 @@ def get_live_queue_snapshot(db: Session) -> dict:
     for item in enriched_items:
         item["ai_suggested_position"] = ai_pos_map.get(item["patient_code"])
 
-    # Sort default queue strictly by staff-approved clinical priority & review state
+    # Sort default queue cleanly line-wise:
+    # Confirmed Priority 1 -> Unassigned Emergency Warning -> Confirmed Priority 2 ->
+    # Unassigned Urgent -> Confirmed Priority 3 -> Additional Assessment -> Confirmed Priority 4 / Normal -> Completed
     def _staff_queue_sort_key(item: dict):
         if item.get("review_status") == "Completed":
             tier = 99
         elif item.get("clinical_priority") in priority_rank_map:
             rank = priority_rank_map[item["clinical_priority"]]
-            tier = 1 if rank == 1 else rank + 1
+            tier = rank * 10
         else:
-            # Unassigned patients remain immediately visible for staff assessment
-            tier = 2
+            warn_cat = item.get("ai_warning_category") or "AI Analysis Pending/Failed"
+            if warn_cat == "Potential Emergency Warning":
+                tier = 15
+            elif warn_cat == "Urgent Staff Review Suggested":
+                tier = 25
+            elif warn_cat == "Additional Assessment Required":
+                tier = 35
+            elif warn_cat == "No AI Warning Identified":
+                tier = 45
+            else:
+                tier = 38
         arrival = ensure_utc(item.get("arrival_time")) or datetime.now(timezone.utc)
         return (tier, arrival.timestamp())
 

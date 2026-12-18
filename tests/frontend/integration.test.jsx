@@ -3,6 +3,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import AISummaryPanel from '../../frontend/src/components/AISummaryPanel';
 import PotentialEmergencyPanel from '../../frontend/src/components/PotentialEmergencyPanel';
+import { sortQueuePatients } from '../../frontend/src/utils/clinicalHelpers';
 import {
   API_BASE_URL,
   apiClient,
@@ -440,5 +441,15 @@ describe('Phase 4 UI integration components', () => {
     );
     expect(screen.getByRole('region', { name: /Potential Emergency Warnings/i })).toBeInTheDocument();
     expect(screen.getByText(/Documented SpO2 89% with central chest tightness/i)).toBeInTheDocument();
+
+    // Line-wise queue ordering: Emergency -> Urgent -> Additional Assessment -> Normal -> Completed
+    const ordered = sortQueuePatients([
+      { id: 'P-COMP', clinicalPriority: 'Priority 1 - Immediate', reviewStatus: 'Completed', arrivalTime: '2026-12-18T10:00:00Z' },
+      { id: 'P-NORM', clinicalPriority: 'Unassigned', aiWarningCategory: 'No AI Warning Identified', arrivalTime: '2026-12-18T10:01:00Z' },
+      { id: 'P-URG', clinicalPriority: 'Unassigned', aiWarningCategory: 'Urgent Staff Review Suggested', arrivalTime: '2026-12-18T10:02:00Z' },
+      { id: 'P-EMG', clinicalPriority: 'Unassigned', aiWarningCategory: 'Potential Emergency Warning', arrivalTime: '2026-12-18T10:03:00Z' },
+      { id: 'P-P1', clinicalPriority: 'Priority 1 - Immediate', aiWarningCategory: 'No AI Warning Identified', arrivalTime: '2026-12-18T10:04:00Z' },
+    ]);
+    expect(ordered.map((p) => p.id)).toEqual(['P-P1', 'P-EMG', 'P-URG', 'P-NORM', 'P-COMP']);
   });
 });
