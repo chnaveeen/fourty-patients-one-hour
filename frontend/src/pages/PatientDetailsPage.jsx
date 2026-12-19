@@ -25,6 +25,7 @@ import Modal from '../components/Modal';
 import PriorityBadge from '../components/PriorityBadge';
 import VitalSignsCard from '../components/VitalSignsCard';
 import { useApp } from '../hooks/useApp';
+import { extractApiError } from '../services/apiClient';
 import {
   formatDateTimeShort,
   formatRelativeMinutes,
@@ -119,7 +120,8 @@ export default function PatientDetailsPage() {
     fetchPatientDetails(id)
       .catch((err) => {
         if (active) {
-          setLoadError(err?.response?.data?.error?.message || `Patient ${id} could not be loaded.`);
+          const parsed = extractApiError(err, `Patient ${id} could not be loaded.`);
+          setLoadError(parsed.message);
         }
       })
       .finally(() => {

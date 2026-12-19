@@ -17,6 +17,12 @@ ALL_STAFF_ROLES = (
     StaffRole.INTAKE_STAFF,
 )
 
+CLINICAL_STAFF_ROLES = (
+    StaffRole.ADMINISTRATOR,
+    StaffRole.DOCTOR,
+    StaffRole.NURSE,
+)
+
 
 class NotificationResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -65,7 +71,7 @@ def get_notifications(
 )
 def acknowledge_all(
     request: Request,
-    current_staff: Staff = Depends(require_roles(*ALL_STAFF_ROLES)),
+    current_staff: Staff = Depends(require_roles(*CLINICAL_STAFF_ROLES)),
     db: Session = Depends(get_db),
 ):
     client_ip = request.client.host if request.client else None
@@ -83,7 +89,7 @@ def acknowledge_all(
 def acknowledge_one(
     notification_id: int,
     request: Request,
-    current_staff: Staff = Depends(require_roles(*ALL_STAFF_ROLES)),
+    current_staff: Staff = Depends(require_roles(*CLINICAL_STAFF_ROLES)),
     db: Session = Depends(get_db),
 ):
     client_ip = request.client.host if request.client else None

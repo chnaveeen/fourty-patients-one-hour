@@ -121,6 +121,24 @@ export function mapBackendPatientToUi(bp, staffList = [], existingLocal = null) 
       ? bp.reassessments.map(mapBackendReassessmentToUi)
       : existingLocal?.reassessments || [];
 
+  const latestFromBackend = bp.latest_ai_summary
+    ? mapBackendAISummaryToUi(bp.latest_ai_summary)
+    : null;
+  const existingSummary = existingLocal?.aiSummary || null;
+  const resolvedAiSummary =
+    latestFromBackend &&
+    (!existingSummary ||
+      latestFromBackend.id !== existingSummary.id ||
+      latestFromBackend.updatedAt !== existingSummary.updatedAt)
+      ? latestFromBackend
+      : existingSummary || latestFromBackend;
+
+  const existingSummariesList = existingLocal?.aiSummaries || [];
+  const resolvedAiSummaries =
+    latestFromBackend && !existingSummariesList.some((s) => s.id === latestFromBackend.id)
+      ? [latestFromBackend, ...existingSummariesList]
+      : existingSummariesList;
+
   return {
     id: bp.patient_code,
     numericId: bp.id,
@@ -170,10 +188,8 @@ export function mapBackendPatientToUi(bp, staffList = [], existingLocal = null) 
     reassessmentSchedule: bp.reassessment_schedule || null,
     vitalsHistory,
     reassessments,
-    aiSummaries: existingLocal?.aiSummaries || [],
-    aiSummary:
-      existingLocal?.aiSummary ||
-      (bp.latest_ai_summary ? mapBackendAISummaryToUi(bp.latest_ai_summary) : null),
+    aiSummaries: resolvedAiSummaries,
+    aiSummary: resolvedAiSummary,
   };
 }
 
@@ -208,14 +224,28 @@ export function mapUiPatientCreateToBackend(formData, staffList = []) {
   const medicationStatus =
     formData.medicationStatus || (parsedMeds.length > 0 ? 'recorded' : 'not_assessed');
 
+  const onsetParts = [];
+  if (formData.onset?.trim()) onsetParts.push(`Onset: ${formData.onset.trim()}`);
+  if (formData.duration?.trim()) onsetParts.push(`Duration: ${formData.duration.trim()}`);
+  const combinedOnsetDuration =
+    formData.onsetNotes?.trim() || (onsetParts.length > 0 ? onsetParts.join(' · ') : null);
+
+  let parsedObservationIso = null;
+  if (formData.observationTime) {
+    const parsedDate = new Date(formData.observationTime);
+    if (!Number.isNaN(parsedDate.getTime())) {
+      parsedObservationIso = parsedDate.toISOString();
+    }
+  }
+
   return {
     patient_code: formData.patientId?.trim() || undefined,
-    full_name: formData.displayName?.trim() || 'Synthetic Intake Patient',
-    age: formData.age !== '' && formData.age !== null ? Number(formData.age) : null,
+    full_name: formData.displayName?.trim() || '',
+    age: formData.age !== '' && formData.age !== null && formData.age !== undefined ? Number(formData.age) : null,
     sex: formData.sex || null,
     contact_info: formData.contactInfo?.trim() || null,
     chief_complaint: formData.chiefComplaint?.trim() || '',
-    onset_duration: formData.onsetNotes?.trim() || null,
+    onset_duration: combinedOnsetDuration,
     symptoms: parsedSymptoms,
     medical_history: formData.medicalHistory?.trim() || null,
     additional_observations: formData.additionalObservations?.trim() || null,
@@ -235,7 +265,7 @@ export function mapUiPatientCreateToBackend(formData, staffList = []) {
     spo2: formData.spo2 !== '' && formData.spo2 != null ? Number(formData.spo2) : null,
     temperature: formData.temperature !== '' && formData.temperature != null ? Number(formData.temperature) : null,
     consciousness: formData.consciousness || null,
-    observation_time: formData.observationTime ? new Date(formData.observationTime).toISOString() : null,
+    observation_time: parsedObservationIso,
     observation_notes: formData.vitalNotes?.trim() || null,
   };
 }

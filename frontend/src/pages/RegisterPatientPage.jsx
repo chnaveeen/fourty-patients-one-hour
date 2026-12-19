@@ -1,6 +1,6 @@
-import { useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { AlertTriangle, CheckCircle2, Save, Sparkles, UserCheck } from 'lucide-react';
+import { useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { AlertTriangle, CheckCircle2, ClipboardList, Eye, Save, Sparkles, UserCheck } from 'lucide-react';
 import { useApp } from '../hooks/useApp';
 import { formatDateTimeShort } from '../utils/clinicalHelpers';
 
@@ -10,14 +10,13 @@ function toLocalDatetimeInput(date = new Date()) {
 }
 
 const createEmptyForm = () => ({
-  patientId: '',
   displayName: '',
   age: '',
   sex: '',
-  contactInfo: '',
   chiefComplaint: '',
   symptomsText: '',
-  onsetNotes: '',
+  onset: '',
+  duration: '',
   medicalHistory: '',
   allergyStatus: 'not_assessed',
   allergiesText: '',
@@ -34,14 +33,24 @@ const createEmptyForm = () => ({
   vitalNotes: '',
 });
 
+function validateIntegerRange(raw, label, min, max) {
+  if (raw === '' || raw === null || raw === undefined) return null;
+  const num = Number(raw);
+  if (!Number.isInteger(num) || num < min || num > max) {
+    return `${label} must be a whole number between ${min} and ${max}.`;
+  }
+  return null;
+}
+
 export default function RegisterPatientPage() {
   const { currentUser, registerPatient } = useApp();
-  const navigate = useNavigate();
 
   const [form, setForm] = useState(createEmptyForm);
   const [errors, setErrors] = useState({});
   const [submitBanner, setSubmitBanner] = useState(null);
+  const [savedPatient, setSavedPatient] = useState(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const submittingRef = useRef(false);
 
   const updateField = (field, value) => {
     setForm((prev) => ({ ...prev, [field]: value }));
@@ -60,7 +69,8 @@ export default function RegisterPatientPage() {
     if (form.age === '') warnings.push('Age not recorded');
     if (!form.sex) warnings.push('Sex not specified');
     if (!form.symptomsText.trim()) warnings.push('Symptoms not listed');
-    if (!form.onsetNotes.trim()) warnings.push('Symptom onset and duration not confirmed');
+    if (!form.onset.trim()) warnings.push('Symptom onset not confirmed');
+    if (!form.duration.trim()) warnings.push('Symptom duration not confirmed');
     if (form.allergyStatus === 'not_assessed') warnings.push('Allergy status unknown');
     if (form.medicationStatus === 'not_assessed') warnings.push('Medication names not provided');
 
@@ -84,15 +94,32 @@ export default function RegisterPatientPage() {
     if (!form.chiefComplaint.trim()) {
       nextErrors.chiefComplaint = 'Main complaint is required.';
     }
-    if (form.age !== '' && (Number(form.age) < 0 || Number(form.age) > 125)) {
-      nextErrors.age = 'Age must be between 0 and 125.';
+
+    const ageErr = validateIntegerRange(form.age, 'Age', 0, 125);
+    if (ageErr) nextErrors.age = ageErr;
+
+    const hrErr = validateIntegerRange(form.heartRate, 'Heart rate', 20, 260);
+    if (hrErr) nextErrors.heartRate = hrErr;
+
+    const sbpErr = validateIntegerRange(form.systolicBp, 'Systolic BP', 40, 280);
+    if (sbpErr) nextErrors.systolicBp = sbpErr;
+
+    const dbpErr = validateIntegerRange(form.diastolicBp, 'Diastolic BP', 20, 180);
+    if (dbpErr) nextErrors.diastolicBp = dbpErr;
+
+    const rrErr = validateIntegerRange(form.respiratoryRate, 'Respiratory rate', 4, 70);
+    if (rrErr) nextErrors.respiratoryRate = rrErr;
+
+    const spo2Err = validateIntegerRange(form.spo2, 'SpO2', 40, 100);
+    if (spo2Err) nextErrors.spo2 = spo2Err;
+
+    if (form.temperature !== '') {
+      const tempNum = Number(form.temperature);
+      if (Number.isNaN(tempNum) || tempNum < 30.0 || tempNum > 44.0) {
+        nextErrors.temperature = 'Temperature must be between 30.0 °C and 44.0 °C.';
+      }
     }
-    if (form.spo2 !== '' && (Number(form.spo2) < 40 || Number(form.spo2) > 100)) {
-      nextErrors.spo2 = 'SpO2 must be between 40% and 100%.';
-    }
-    if (form.heartRate !== '' && (Number(form.heartRate) < 20 || Number(form.heartRate) > 260)) {
-      nextErrors.heartRate = 'Heart rate must be between 20 and 260 bpm.';
-    }
+
     if (form.allergyStatus === 'recorded' && !form.allergiesText.trim()) {
       nextErrors.allergiesText = 'Specify known allergies or choose another allergy status.';
     }
@@ -105,30 +132,39 @@ export default function RegisterPatientPage() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (submittingRef.current || isSubmitting) return;
+
     if (!validate()) {
       setSubmitBanner({
         type: 'danger',
-        text: 'Please correct the highlighted fields before saving.',
+        text: 'Please review and fix the highlighted fields below before saving.',
       });
       return;
     }
 
+    submittingRef.current = true;
     setIsSubmitting(true);
     setSubmitBanner(null);
+    setSavedPatient(null);
     try {
       const created = await registerPatient(form);
       setForm(createEmptyForm());
+      setErrors({});
+      setSavedPatient(created);
       setSubmitBanner({
         type: 'success',
-        text: `Patient saved successfully (${created.id}). AI analysis pending in the background.`,
+        text: `Patient saved successfully. Assigned Patient ID: ${created.id}. The patient is now visible in the Patient Queue while AI analysis runs in the background.`,
       });
-      navigate(`/patients/${created.id}`);
     } catch (err) {
+      if (err.fieldErrors && Object.keys(err.fieldErrors).length > 0) {
+        setErrors((prev) => ({ ...prev, ...err.fieldErrors }));
+      }
       setSubmitBanner({
         type: 'danger',
-        text: err.message || 'Unable to save patient record. Please try again.',
+        text: err.message || 'Unable to save patient details. Your entered values have been kept so you can adjust and try again.',
       });
     } finally {
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -139,7 +175,7 @@ export default function RegisterPatientPage() {
         <div>
           <h2 className="page-title">Register Patient</h2>
           <p className="page-description">
-            Fast 4-section patient intake. Unavailable fields may remain blank and will be flagged for follow-up.
+            Four-section patient intake. Unavailable details may be left blank for partial registration and follow-up.
           </p>
         </div>
       </div>
@@ -147,7 +183,7 @@ export default function RegisterPatientPage() {
       {submitBanner && (
         <div
           className={`alert ${submitBanner.type === 'danger' ? 'alert--danger' : 'alert--success'}`}
-          style={{ marginBottom: '16px' }}
+          style={{ marginBottom: '16px', alignItems: 'center', flexWrap: 'wrap' }}
           role="alert"
         >
           {submitBanner.type === 'danger' ? (
@@ -155,7 +191,21 @@ export default function RegisterPatientPage() {
           ) : (
             <CheckCircle2 size={18} style={{ flexShrink: 0 }} />
           )}
-          <span>{submitBanner.text}</span>
+          <div style={{ flex: 1, minWidth: '220px' }}>
+            <div>{submitBanner.text}</div>
+            {savedPatient && submitBanner.type === 'success' && (
+              <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', marginTop: '10px' }}>
+                <Link to="/queue" className="btn btn-secondary">
+                  <ClipboardList size={16} />
+                  Open Patient Queue
+                </Link>
+                <Link to={`/patients/${savedPatient.id}`} className="btn btn-outline">
+                  <Eye size={16} />
+                  Open Record ({savedPatient.id})
+                </Link>
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -166,28 +216,28 @@ export default function RegisterPatientPage() {
           style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}
           noValidate
         >
-          {/* Section A: Patient Information */}
+          {/* Section 1: Patient Information */}
           <section className="card">
             <div className="card-header">
               <div>
-                <h3 className="card-title">A. Patient Information</h3>
-                <p className="card-subtitle">Automatically assigned ID and patient demographics</p>
+                <h3 className="card-title">1. Patient Information</h3>
+                <p className="card-subtitle">Patient ID is generated automatically upon saving</p>
               </div>
             </div>
             <div className="card-body form-grid">
               <div className="form-field">
-                <label className="form-label" htmlFor="reg-patient-id">
-                  Patient ID
-                </label>
-                <input
-                  id="reg-patient-id"
-                  type="text"
-                  className="form-input"
-                  placeholder="Auto-generated on save (optional override)"
-                  value={form.patientId}
-                  onChange={(e) => updateField('patientId', e.target.value)}
-                />
-                <span className="form-helper">Leave blank to generate automatically.</span>
+                <span className="form-label">Patient ID</span>
+                <div
+                  className="form-input tabular-nums"
+                  style={{
+                    background: 'var(--color-surface-muted)',
+                    color: 'var(--color-text-secondary)',
+                    display: 'flex',
+                    alignItems: 'center',
+                  }}
+                >
+                  {savedPatient ? `Last assigned: ${savedPatient.id} (next generated on save)` : 'Generated automatically on save'}
+                </div>
               </div>
 
               <div className="form-field">
@@ -208,15 +258,16 @@ export default function RegisterPatientPage() {
 
               <div className="form-field">
                 <label className="form-label" htmlFor="reg-age">
-                  Age
+                  Age (years)
                 </label>
                 <input
                   id="reg-age"
                   type="number"
                   min={0}
                   max={125}
+                  step={1}
                   className={`form-input ${errors.age ? 'form-input--error' : ''}`}
-                  placeholder="Age in years"
+                  placeholder="Leave blank if unknown"
                   value={form.age}
                   onChange={(e) => updateField('age', e.target.value)}
                 />
@@ -242,12 +293,12 @@ export default function RegisterPatientPage() {
             </div>
           </section>
 
-          {/* Section B: Chief Complaint */}
+          {/* Section 2: Chief Complaint */}
           <section className="card">
             <div className="card-header">
               <div>
-                <h3 className="card-title">B. Chief Complaint</h3>
-                <p className="card-subtitle">Primary reason for presentation, symptoms, and timeline</p>
+                <h3 className="card-title">2. Chief Complaint</h3>
+                <p className="card-subtitle">Complaint, symptoms, onset, and duration</p>
               </div>
             </div>
             <div className="card-body form-grid">
@@ -281,28 +332,42 @@ export default function RegisterPatientPage() {
                 />
               </div>
 
-              <div className="form-field form-field--full">
+              <div className="form-field">
                 <label className="form-label" htmlFor="reg-onset">
-                  Onset and duration
+                  Onset
                 </label>
                 <input
                   id="reg-onset"
                   type="text"
                   className="form-input"
-                  placeholder="e.g. Started suddenly 2 hours ago"
-                  value={form.onsetNotes}
-                  onChange={(e) => updateField('onsetNotes', e.target.value)}
+                  placeholder="e.g. Sudden onset while resting"
+                  value={form.onset}
+                  onChange={(e) => updateField('onset', e.target.value)}
+                />
+              </div>
+
+              <div className="form-field">
+                <label className="form-label" htmlFor="reg-duration">
+                  Duration
+                </label>
+                <input
+                  id="reg-duration"
+                  type="text"
+                  className="form-input"
+                  placeholder="e.g. 2 hours"
+                  value={form.duration}
+                  onChange={(e) => updateField('duration', e.target.value)}
                 />
               </div>
             </div>
           </section>
 
-          {/* Section C: Medical Information */}
+          {/* Section 3: Medical Information */}
           <section className="card">
             <div className="card-header">
               <div>
-                <h3 className="card-title">C. Medical Information</h3>
-                <p className="card-subtitle">Past medical history, allergies, and current medications</p>
+                <h3 className="card-title">3. Medical Information</h3>
+                <p className="card-subtitle">History, allergies, and current medications</p>
               </div>
             </div>
             <div className="card-body form-grid">
@@ -397,12 +462,12 @@ export default function RegisterPatientPage() {
             </div>
           </section>
 
-          {/* Section D: Clinical Observations */}
+          {/* Section 4: Clinical Observations */}
           <section className="card">
             <div className="card-header">
               <div>
-                <h3 className="card-title">D. Clinical Observations</h3>
-                <p className="card-subtitle">Vital signs when available (optional at registration)</p>
+                <h3 className="card-title">4. Clinical Observations</h3>
+                <p className="card-subtitle">Available vital signs, observation time, and recording staff</p>
               </div>
             </div>
             <div className="card-body" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
@@ -412,6 +477,9 @@ export default function RegisterPatientPage() {
                   <input
                     id="reg-hr"
                     type="number"
+                    min={20}
+                    max={260}
+                    step={1}
                     className={`form-input ${errors.heartRate ? 'form-input--error' : ''}`}
                     placeholder="Not measured"
                     value={form.heartRate}
@@ -425,11 +493,15 @@ export default function RegisterPatientPage() {
                   <input
                     id="reg-sbp"
                     type="number"
-                    className="form-input"
+                    min={40}
+                    max={280}
+                    step={1}
+                    className={`form-input ${errors.systolicBp ? 'form-input--error' : ''}`}
                     placeholder="Not measured"
                     value={form.systolicBp}
                     onChange={(e) => updateField('systolicBp', e.target.value)}
                   />
+                  {errors.systolicBp && <span className="form-error">{errors.systolicBp}</span>}
                 </div>
 
                 <div className="form-field">
@@ -437,11 +509,15 @@ export default function RegisterPatientPage() {
                   <input
                     id="reg-dbp"
                     type="number"
-                    className="form-input"
+                    min={20}
+                    max={180}
+                    step={1}
+                    className={`form-input ${errors.diastolicBp ? 'form-input--error' : ''}`}
                     placeholder="Not measured"
                     value={form.diastolicBp}
                     onChange={(e) => updateField('diastolicBp', e.target.value)}
                   />
+                  {errors.diastolicBp && <span className="form-error">{errors.diastolicBp}</span>}
                 </div>
 
                 <div className="form-field">
@@ -449,11 +525,15 @@ export default function RegisterPatientPage() {
                   <input
                     id="reg-rr"
                     type="number"
-                    className="form-input"
+                    min={4}
+                    max={70}
+                    step={1}
+                    className={`form-input ${errors.respiratoryRate ? 'form-input--error' : ''}`}
                     placeholder="Not measured"
                     value={form.respiratoryRate}
                     onChange={(e) => updateField('respiratoryRate', e.target.value)}
                   />
+                  {errors.respiratoryRate && <span className="form-error">{errors.respiratoryRate}</span>}
                 </div>
 
                 <div className="form-field">
@@ -461,6 +541,9 @@ export default function RegisterPatientPage() {
                   <input
                     id="reg-spo2"
                     type="number"
+                    min={40}
+                    max={100}
+                    step={1}
                     className={`form-input ${errors.spo2 ? 'form-input--error' : ''}`}
                     placeholder="Not measured"
                     value={form.spo2}
@@ -474,12 +557,15 @@ export default function RegisterPatientPage() {
                   <input
                     id="reg-temp"
                     type="number"
+                    min={30.0}
+                    max={44.0}
                     step="0.1"
-                    className="form-input"
-                    placeholder="Not measured"
+                    className={`form-input ${errors.temperature ? 'form-input--error' : ''}`}
+                    placeholder="30.0 – 44.0 °C"
                     value={form.temperature}
                     onChange={(e) => updateField('temperature', e.target.value)}
                   />
+                  {errors.temperature && <span className="form-error">{errors.temperature}</span>}
                 </div>
               </div>
 
@@ -518,29 +604,29 @@ export default function RegisterPatientPage() {
           <button
             type="submit"
             className="btn btn-secondary"
-            style={{ width: '100%', minHeight: '48px', fontSize: '1rem' }}
+            style={{ width: '100%', minHeight: '52px', fontSize: '1.05rem' }}
             disabled={isSubmitting}
           >
             <Save size={18} />
-            {isSubmitting ? 'Saving patient...' : 'SAVE PATIENT'}
+            {isSubmitting ? 'Saving Patient...' : 'Save Patient'}
           </button>
         </form>
 
-        {/* Sticky Info Panel on Desktop, Below Form on Mobile */}
+        {/* Info Panel */}
         <aside className="registration-sidebar" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
           <div className="alert alert--info">
             <Sparkles size={18} style={{ flexShrink: 0, marginTop: '2px' }} />
             <div>
-              <strong>Automatic AI Analysis</strong>
-              <div style={{ marginTop: '4px', fontSize: '0.82rem' }}>
-                Saving the patient automatically runs Gemini intake analysis in the background without blocking assessment. Staff retain full responsibility for clinical priority.
+              <strong>Automatic Background Analysis</strong>
+              <div style={{ marginTop: '4px', fontSize: '0.84rem' }}>
+                Saving immediately adds the patient to the queue. AI intake review runs in the background without delaying clinical assessment.
               </div>
             </div>
           </div>
 
           <section className="card">
             <div className="card-header">
-              <h3 className="card-title">Missing Information Preview</h3>
+              <h3 className="card-title">Missing Information Summary</h3>
               <span className="badge badge--warning tabular-nums">{missingWarnings.length}</span>
             </div>
             <div className="card-body">
@@ -557,7 +643,7 @@ export default function RegisterPatientPage() {
                 </ul>
               )}
               <div style={{ marginTop: '10px', fontSize: '0.78rem', color: 'var(--color-text-secondary)' }}>
-                Current intake timestamp: {formatDateTimeShort(new Date().toISOString())}
+                Intake timestamp: {formatDateTimeShort(new Date().toISOString())}
               </div>
             </div>
           </section>

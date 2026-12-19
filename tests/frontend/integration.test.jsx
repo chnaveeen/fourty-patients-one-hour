@@ -3,10 +3,12 @@ import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import AISummaryPanel from '../../frontend/src/components/AISummaryPanel';
 import PotentialEmergencyPanel from '../../frontend/src/components/PotentialEmergencyPanel';
+import RegisterPatientPage from '../../frontend/src/pages/RegisterPatientPage';
 import { sortQueuePatients } from '../../frontend/src/utils/clinicalHelpers';
 import {
   API_BASE_URL,
   apiClient,
+  extractApiError,
   getStoredToken,
   setAuthFailureHandler,
   setStoredToken,
@@ -416,7 +418,7 @@ describe('Phase 4 UI integration components', () => {
     fireEvent.click(screen.getByRole('button', { name: /retry ai analysis/i }));
     await waitFor(() => expect(onRetry).toHaveBeenCalledWith('PT-1042'));
 
-    // Renders Potential Emergency Warnings prominently with warning reason & evidence
+    // Renders Potential Emergency Warnings prominently with warning reason, evidence, missing info, time, ack status & separate priority
     render(
       <MemoryRouter>
         <PotentialEmergencyPanel
@@ -431,16 +433,34 @@ describe('Phase 4 UI integration components', () => {
               aiWarningCategory: 'Potential Emergency Warning',
               aiWarningReason: 'Documented SpO2 89% with central chest tightness',
               aiWarningEvidence: ['SpO2 89%', 'Chest tightness'],
+              missingFieldLabels: ['Age', 'Allergy status not assessed'],
+              aiSummary: { updatedAt: '2026-12-18T10:15:00Z', unclearOrContradictory: [] },
             },
           ]}
-          notifications={[]}
+          notifications={[
+            {
+              id: 55,
+              patientId: 'PT-9001',
+              notificationType: 'AI_EMERGENCY_WARNING',
+              acknowledged: false,
+            },
+          ]}
+          protocolStatus={{
+            approvedProtocolConfigured: false,
+            protocolNotice: 'No institutionally validated hospital triage protocol is configured.',
+          }}
           canAssignPriority
+          canAcknowledge
           onEditPriority={vi.fn()}
+          onAcknowledgeNotification={vi.fn()}
         />
       </MemoryRouter>
     );
     expect(screen.getByRole('region', { name: /Potential Emergency Warnings/i })).toBeInTheDocument();
     expect(screen.getByText(/Documented SpO2 89% with central chest tightness/i)).toBeInTheDocument();
+    expect(screen.getByText(/Missing or unclear information:/i)).toBeInTheDocument();
+    expect(screen.getByText(/Staff-Assigned Clinical Priority:/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Acknowledge Warning/i })).toBeInTheDocument();
 
     // Line-wise queue ordering: Emergency -> Urgent -> Additional Assessment -> Normal -> Completed
     const ordered = sortQueuePatients([
@@ -451,5 +471,77 @@ describe('Phase 4 UI integration components', () => {
       { id: 'P-P1', clinicalPriority: 'Priority 1 - Immediate', aiWarningCategory: 'No AI Warning Identified', arrivalTime: '2026-12-18T10:04:00Z' },
     ]);
     expect(ordered.map((p) => p.id)).toEqual(['P-P1', 'P-EMG', 'P-URG', 'P-NORM', 'P-COMP']);
+  });
+
+  it('extracts field-level validation errors cleanly and handles RegisterPatientPage partial save, error retention, and duplicate clicks', async () => {
+    const parsed = extractApiError({
+      response: {
+        status: 422,
+        data: {
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: 'Request validation failed.',
+            details: [{ field: 'body.temperature', message: 'Input should be less than or equal to 44' }],
+          },
+        },
+      },
+    });
+    expect(parsed.fieldErrors.temperature).toContain('Temperature (°C)');
+    expect(parsed.message).toContain('Temperature (°C)');
+
+    // 1. Failed save keeps entered values and shows actionable error
+    const errWithFields = new Error('Temperature (°C): Must be <= 44');
+    errWithFields.fieldErrors = { temperature: 'Must be <= 44' };
+    const registerFail = vi.fn().mockRejectedValueOnce(errWithFields);
+
+    const { rerender } = render(
+      <MemoryRouter>
+        <AppContext.Provider
+          value={{
+            currentUser: { name: 'Hannah Okafor', role: 'Intake Staff' },
+            registerPatient: registerFail,
+          }}
+        >
+          <RegisterPatientPage />
+        </AppContext.Provider>
+      </MemoryRouter>
+    );
+
+    fireEvent.change(screen.getByLabelText(/patient name/i), { target: { value: 'Fictional Partial Case' } });
+    fireEvent.change(screen.getByLabelText(/main complaint/i), { target: { value: 'Sudden dizziness' } });
+    fireEvent.click(screen.getByRole('button', { name: /save patient/i }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Temperature \(°C\)/i);
+    expect(screen.getByLabelText(/patient name/i)).toHaveValue('Fictional Partial Case');
+
+    // 2. Successful partial save shows generated ID and prevents duplicate submission while in-flight
+    let resolveSave;
+    const registerSuccess = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolveSave = resolve;
+        })
+    );
+
+    rerender(
+      <MemoryRouter>
+        <AppContext.Provider
+          value={{
+            currentUser: { name: 'Hannah Okafor', role: 'Intake Staff' },
+            registerPatient: registerSuccess,
+          }}
+        >
+          <RegisterPatientPage />
+        </AppContext.Provider>
+      </MemoryRouter>
+    );
+
+    const saveBtn = screen.getByRole('button', { name: /save patient/i });
+    fireEvent.click(saveBtn);
+    fireEvent.click(saveBtn);
+    expect(registerSuccess).toHaveBeenCalledTimes(1);
+
+    resolveSave({ id: 'PT-2026', displayName: 'Fictional Partial Case' });
+    expect(await screen.findByText(/Assigned Patient ID: PT-2026/i)).toBeInTheDocument();
   });
 });

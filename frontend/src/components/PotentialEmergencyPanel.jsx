@@ -1,12 +1,15 @@
 import { Link } from 'react-router-dom';
-import { AlertOctagon, Bell, Check, Eye, ShieldCheck } from 'lucide-react';
+import { AlertOctagon, Bell, Check, Eye, Info, ShieldCheck } from 'lucide-react';
 import AIWarningBadge from './AIWarningBadge';
 import PriorityBadge from './PriorityBadge';
+import { formatDateTimeShort, getMissingPatientFields } from '../utils/clinicalHelpers';
 
 export default function PotentialEmergencyPanel({
   patients = [],
   notifications = [],
+  protocolStatus = null,
   canAssignPriority = false,
+  canAcknowledge = false,
   onEditPriority,
   onAcknowledgeNotification,
 }) {
@@ -33,10 +36,24 @@ export default function PotentialEmergencyPanel({
             Potential Emergency Warnings ({emergencyPatients.length})
           </h3>
         </div>
-        <span style={{ fontSize: '0.8rem', fontWeight: 600, color: '#991B1B' }}>
-          AI warning only — immediate qualified staff assessment &amp; priority confirmation required
+        <span style={{ fontSize: '0.82rem', fontWeight: 600, color: '#991B1B' }}>
+          AI warning only — qualified staff assessment &amp; clinical priority confirmation required
         </span>
       </div>
+
+      {protocolStatus && !protocolStatus.approvedProtocolConfigured && (
+        <div
+          className="alert alert--warning"
+          style={{ marginBottom: '12px', padding: '10px 12px', fontSize: '0.82rem' }}
+        >
+          <Info size={16} style={{ flexShrink: 0, marginTop: '2px' }} />
+          <span>
+            <strong>Protocol Limitation:</strong>{' '}
+            {protocolStatus.protocolNotice ||
+              'No institutionally validated hospital triage protocol is configured. AI warnings are documentation aids only and not validated triage.'}
+          </span>
+        </div>
+      )}
 
       <div className="emergency-panel-list">
         {emergencyPatients.map((patient) => {
@@ -44,16 +61,25 @@ export default function PotentialEmergencyPanel({
             patient.aiWarningEvidence?.length > 0
               ? patient.aiWarningEvidence
               : patient.aiFlags || [];
-          const openNotif = notifications.find(
+          const missingItems = getMissingPatientFields(patient);
+          const unclearItems = patient.aiSummary?.unclearOrContradictory || [];
+          const missingOrUnclear = [...missingItems, ...unclearItems];
+          const analysisTime =
+            patient.aiSummary?.updatedAt ||
+            patient.aiSummary?.createdAt ||
+            patient.updatedAt;
+
+          const emergencyNotifs = notifications.filter(
             (n) =>
-              !n.acknowledged &&
               n.patientId === patient.id &&
               n.notificationType === 'AI_EMERGENCY_WARNING'
           );
+          const openNotif = emergencyNotifs.find((n) => !n.acknowledged);
+          const ackedNotif = emergencyNotifs.find((n) => n.acknowledged);
 
           return (
             <article key={patient.id} className="emergency-panel-item">
-              <div style={{ minWidth: 0, flex: 1, display: 'flex', flexDirection: 'column', gap: '6px' }}>
+              <div style={{ minWidth: 0, flex: 1, display: 'flex', flexDirection: 'column', gap: '8px' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                   <Link
                     to={`/patients/${patient.id}`}
@@ -63,57 +89,100 @@ export default function PotentialEmergencyPanel({
                     {patient.id} · {patient.displayName}
                   </Link>
                   <AIWarningBadge category={patient.aiWarningCategory} compact />
-                  <PriorityBadge priority={patient.clinicalPriority} />
                 </div>
 
-                <div style={{ fontSize: '0.9rem', fontWeight: 600, color: 'var(--color-text-primary)' }}>
-                  Complaint: {patient.chiefComplaint}
+                <div style={{ fontSize: '0.92rem', fontWeight: 600, color: 'var(--color-text-primary)' }}>
+                  Chief complaint: {patient.chiefComplaint || 'Not documented'}
                 </div>
 
                 <div style={{ fontSize: '0.84rem', color: '#7F1D1D' }}>
-                  <strong>Warning reason:</strong>{' '}
+                  <strong>Warning &amp; documented facts:</strong>{' '}
                   {patient.aiWarningReason ||
                     evidence[0] ||
                     'Documented findings require immediate staff assessment.'}
+                  {evidence.length > 0 && (
+                    <ul style={{ margin: '4px 0 0', paddingLeft: '18px', fontSize: '0.82rem', color: 'var(--color-text-primary)' }}>
+                      {evidence.slice(0, 4).map((item) => (
+                        <li key={item}>{item}</li>
+                      ))}
+                    </ul>
+                  )}
                 </div>
 
-                {evidence.length > 0 && (
-                  <div style={{ fontSize: '0.8rem', color: 'var(--color-text-secondary)' }}>
-                    <strong>Documented evidence:</strong> {evidence.slice(0, 3).join(' · ')}
-                  </div>
-                )}
+                <div style={{ fontSize: '0.82rem', color: 'var(--color-warning-text)' }}>
+                  <strong>Missing or unclear information:</strong>{' '}
+                  {missingOrUnclear.length > 0
+                    ? missingOrUnclear.join(' · ')
+                    : 'None identified in current documentation'}
+                </div>
 
-                <div style={{ fontSize: '0.8rem', color: 'var(--color-text-secondary)' }}>
-                  <strong>Assigned staff:</strong> {patient.assignedStaff || 'Unassigned'} ·{' '}
-                  <strong>Review status:</strong> {patient.reviewStatus || 'Awaiting Staff Assessment'}
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', fontSize: '0.8rem', color: 'var(--color-text-secondary)' }}>
+                  <span className="tabular-nums">
+                    <strong>Analysis time:</strong> {formatDateTimeShort(analysisTime)}
+                  </span>
+                  <span>
+                    <strong>Acknowledgement status:</strong>{' '}
+                    {openNotif ? (
+                      <span className="badge badge--danger" style={{ fontSize: '0.72rem', padding: '2px 8px' }}>
+                        Unacknowledged — staff review required
+                      </span>
+                    ) : ackedNotif ? (
+                      <span className="badge badge--success" style={{ fontSize: '0.72rem', padding: '2px 8px' }}>
+                        Acknowledged by {ackedNotif.acknowledgedBy || 'Staff'}
+                        {ackedNotif.acknowledgedAt ? ` (${formatDateTimeShort(ackedNotif.acknowledgedAt)})` : ''}
+                      </span>
+                    ) : (
+                      <span className="badge badge--neutral" style={{ fontSize: '0.72rem', padding: '2px 8px' }}>
+                        No pending alert
+                      </span>
+                    )}
+                  </span>
+                </div>
+
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '10px',
+                    flexWrap: 'wrap',
+                    paddingTop: '6px',
+                    borderTop: '1px solid var(--color-border)',
+                    fontSize: '0.82rem',
+                  }}
+                >
+                  <strong>Staff-Assigned Clinical Priority:</strong>
+                  <PriorityBadge priority={patient.clinicalPriority} />
+                  <span style={{ color: 'var(--color-text-secondary)' }}>
+                    Assigned staff: {patient.assignedStaff || 'Unassigned'} · Status: {patient.reviewStatus || 'Awaiting Staff Assessment'}
+                  </span>
                 </div>
               </div>
 
               <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-                {openNotif && onAcknowledgeNotification && (
+                {openNotif && canAcknowledge && onAcknowledgeNotification && (
                   <button
                     type="button"
-                    className="btn btn-outline btn-sm"
+                    className="btn btn-outline"
                     onClick={() => onAcknowledgeNotification(openNotif.id)}
                     title="Acknowledge emergency warning notification"
                   >
-                    <Bell size={14} />
-                    <Check size={14} />
-                    Acknowledge Alert
+                    <Bell size={15} />
+                    <Check size={15} />
+                    Acknowledge Warning
                   </button>
                 )}
                 {canAssignPriority && onEditPriority && (
                   <button
                     type="button"
-                    className="btn btn-danger btn-sm"
+                    className="btn btn-danger"
                     onClick={() => onEditPriority(patient)}
                   >
-                    <ShieldCheck size={14} />
+                    <ShieldCheck size={15} />
                     Assign Priority
                   </button>
                 )}
-                <Link to={`/patients/${patient.id}`} className="btn btn-primary btn-sm">
-                  <Eye size={14} />
+                <Link to={`/patients/${patient.id}`} className="btn btn-primary">
+                  <Eye size={15} />
                   Assess Patient
                 </Link>
               </div>

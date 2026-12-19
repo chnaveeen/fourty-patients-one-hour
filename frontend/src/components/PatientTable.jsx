@@ -103,7 +103,11 @@ export default function PatientTable({
                   <td style={{ width: '23%' }}>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-start' }}>
                       <AIWarningBadge category={patient.aiWarningCategory} compact />
-                      {(patient.aiWarningReason || evidence.length > 0) && (
+                      {patient.aiWarningCategory === 'No AI Warning Identified' ? (
+                        <span style={{ fontSize: '0.75rem', color: 'var(--color-text-secondary)', lineHeight: 1.3 }}>
+                          Not confirmed safe — requires qualified staff triage
+                        </span>
+                      ) : (patient.aiWarningReason || evidence.length > 0) ? (
                         <span
                           style={{
                             fontSize: '0.76rem',
@@ -113,7 +117,7 @@ export default function PatientTable({
                         >
                           {patient.aiWarningReason || evidence[0]}
                         </span>
-                      )}
+                      ) : null}
                     </div>
                   </td>
 
@@ -159,20 +163,20 @@ export default function PatientTable({
                         <button
                           type="button"
                           className="btn btn-outline btn-sm"
-                          style={{ padding: '6px 8px', minHeight: '36px' }}
+                          style={{ padding: '6px 10px', minHeight: '40px' }}
                           onClick={() => onEditCategory(patient)}
                           title="Assign staff-controlled clinical priority"
                         >
-                          <ShieldCheck size={13} />
+                          <ShieldCheck size={14} />
                           Priority
                         </button>
                       )}
                       <Link
                         to={`/patients/${patient.id}`}
                         className="btn btn-secondary btn-sm"
-                        style={{ padding: '6px 10px', minHeight: '36px' }}
+                        style={{ padding: '6px 12px', minHeight: '40px' }}
                       >
-                        <Eye size={13} />
+                        <Eye size={14} />
                         View
                       </Link>
                     </div>

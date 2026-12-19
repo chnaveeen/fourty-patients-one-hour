@@ -1,3 +1,4 @@
+import logging
 from fastapi import APIRouter, BackgroundTasks, Depends, Request, status
 from sqlalchemy.orm import Session
 
@@ -8,6 +9,7 @@ from backend.app.security.authorization import StaffRole, require_roles
 from backend.app.services import gemini_service, patient_service, queue_service
 
 router = APIRouter(prefix="/patients", tags=["Vital Signs"])
+logger = logging.getLogger("forty_patients_api.vitals")
 
 ALL_STAFF_ROLES = (
     StaffRole.ADMINISTRATOR,
@@ -54,12 +56,15 @@ def create_patient_vital(
         ip_address=client_ip,
     )
     patient_orm = patient_service.get_patient_by_identifier(db, patient_id)
-    gemini_service.enqueue_background_ai_analysis(
-        db,
-        patient=patient_orm,
-        actor=current_staff,
-        background_tasks=background_tasks,
-        trigger_reason="vitals_recorded",
-        ip_address=client_ip,
-    )
+    try:
+        gemini_service.enqueue_background_ai_analysis(
+            db,
+            patient=patient_orm,
+            actor=current_staff,
+            background_tasks=background_tasks,
+            trigger_reason="vitals_recorded",
+            ip_address=client_ip,
+        )
+    except Exception as exc:
+        logger.warning("Failed to queue background AI analysis after vitals for %s: %s", patient_id, exc)
     return VitalSignResponse.model_validate(vital)

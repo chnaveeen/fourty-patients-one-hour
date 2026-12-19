@@ -84,34 +84,95 @@ const FRIENDLY_ERROR_MESSAGES = {
   PATIENT_CODE_CONFLICT: 'A patient with this identifier already exists.',
   USERNAME_CONFLICT: 'This username is already assigned to another staff member.',
   EMAIL_CONFLICT: 'This email address is already registered.',
-  AI_NOT_CONFIGURED: 'The clinical documentation assistant is currently unavailable.',
-  AI_AUTH_ERROR: 'The clinical documentation assistant is currently unavailable.',
-  AI_QUOTA_EXCEEDED: 'The clinical documentation assistant is busy. Please try again in a moment.',
-  AI_PROVIDER_UNAVAILABLE: 'The clinical documentation assistant is temporarily busy. Please try again shortly.',
-  AI_NETWORK_ERROR: 'Unable to reach the clinical documentation assistant. Please try again.',
-  AI_PROVIDER_ERROR: 'Unable to generate documentation right now. Please try again.',
-  AI_RESPONSE_INVALID: 'Unable to process the generated documentation. Please try again.',
+  AI_NOT_CONFIGURED: 'AI analysis is temporarily unavailable. Staff can continue patient assessment.',
+  AI_AUTH_ERROR: 'AI analysis is temporarily unavailable. Staff can continue patient assessment.',
+  AI_QUOTA_EXCEEDED: 'AI analysis is temporarily unavailable. Staff can continue patient assessment.',
+  AI_PROVIDER_UNAVAILABLE: 'AI analysis is temporarily unavailable. Staff can continue patient assessment.',
+  AI_NETWORK_ERROR: 'AI analysis is temporarily unavailable. Staff can continue patient assessment.',
+  AI_PROVIDER_ERROR: 'AI analysis is temporarily unavailable. Staff can continue patient assessment.',
+  AI_RESPONSE_INVALID: 'AI analysis is temporarily unavailable. Staff can continue patient assessment.',
   VALIDATION_ERROR: 'Please check the highlighted fields and try again.',
 };
+
+const BACKEND_FIELD_MAP = {
+  patient_code: { key: 'patientId', label: 'Patient ID' },
+  full_name: { key: 'displayName', label: 'Patient name' },
+  age: { key: 'age', label: 'Age' },
+  sex: { key: 'sex', label: 'Sex' },
+  chief_complaint: { key: 'chiefComplaint', label: 'Main complaint' },
+  onset_duration: { key: 'onset', label: 'Onset and duration' },
+  symptoms: { key: 'symptomsText', label: 'Symptoms' },
+  medical_history: { key: 'medicalHistory', label: 'Medical history' },
+  allergies: { key: 'allergiesText', label: 'Allergies' },
+  allergy_status: { key: 'allergyStatus', label: 'Allergy status' },
+  current_medications: { key: 'medicationsText', label: 'Current medications' },
+  medication_status: { key: 'medicationStatus', label: 'Medication status' },
+  heart_rate: { key: 'heartRate', label: 'Heart rate' },
+  systolic_bp: { key: 'systolicBp', label: 'Systolic BP' },
+  diastolic_bp: { key: 'diastolicBp', label: 'Diastolic BP' },
+  respiratory_rate: { key: 'respiratoryRate', label: 'Respiratory rate' },
+  spo2: { key: 'spo2', label: 'SpO2' },
+  temperature: { key: 'temperature', label: 'Temperature (°C)' },
+  observation_time: { key: 'observationTime', label: 'Observation time' },
+};
+
+function formatValidationDetails(details) {
+  if (!Array.isArray(details) || details.length === 0) {
+    return { message: null, fieldErrors: {} };
+  }
+  const fieldErrors = {};
+  const messages = [];
+
+  details.forEach((item) => {
+    const rawField = String(item?.field || '').split('.').pop() || '';
+    const mapped = BACKEND_FIELD_MAP[rawField];
+    const cleanMsg = String(item?.message || 'Invalid value')
+      .replace(/^Value error,\s*/i, '')
+      .trim();
+    if (mapped) {
+      fieldErrors[mapped.key] = `${mapped.label}: ${cleanMsg}`;
+      messages.push(`${mapped.label}: ${cleanMsg}`);
+    } else if (cleanMsg) {
+      messages.push(cleanMsg);
+    }
+  });
+
+  return {
+    message: messages.length > 0 ? messages.join(' ') : null,
+    fieldErrors,
+  };
+}
 
 export function extractApiError(error, fallbackMessage = 'Unable to complete this request. Please try again.') {
   const status = error?.response?.status ?? null;
   const payload = error?.response?.data?.error;
   if (payload) {
     const code = payload.code || 'API_ERROR';
+    if (code === 'VALIDATION_ERROR') {
+      const parsedDetails = formatValidationDetails(payload.details);
+      return {
+        status,
+        code,
+        message: parsedDetails.message || FRIENDLY_ERROR_MESSAGES.VALIDATION_ERROR,
+        details: payload.details || null,
+        fieldErrors: parsedDetails.fieldErrors,
+      };
+    }
     return {
       status,
       code,
       message: FRIENDLY_ERROR_MESSAGES[code] || payload.message || fallbackMessage,
       details: payload.details || null,
+      fieldErrors: {},
     };
   }
   if (error?.code === 'ERR_NETWORK' || !error?.response) {
     return {
       status: null,
       code: 'NETWORK_ERROR',
-      message: 'Unable to reach the hospital system. Please check your connection and try again.',
+      message: 'Unable to connect to the hospital server. Please verify the service is running and try again.',
       details: null,
+      fieldErrors: {},
     };
   }
   return {
@@ -119,13 +180,6 @@ export function extractApiError(error, fallbackMessage = 'Unable to complete thi
     code: 'UNKNOWN_ERROR',
     message: fallbackMessage,
     details: null,
-  };
-}
-
-export function getApiConnectionInfo() {
-  return {
-    prototypeMode: IS_PROTOTYPE_MODE,
-    baseUrl: API_BASE_URL,
-    statusLabel: 'Hospital Casualty Operations',
+    fieldErrors: {},
   };
 }

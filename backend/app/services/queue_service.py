@@ -2,6 +2,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from backend.app.config import get_settings
 from backend.app.dependencies import DomainError
 from backend.app.models.ai_summary import AISummary
 from backend.app.models.notification import Notification
@@ -661,10 +662,24 @@ def get_live_queue_snapshot(db: Session) -> dict:
         and item.get("review_status") != "Completed"
     ]
 
+    settings = get_settings()
+    protocol_configured = settings.approved_protocol_configured
+    protocol_notice = (
+        f"Institutional protocol active: {settings.approved_protocol_name}. AI warnings remain documentation aids only."
+        if protocol_configured
+        else (
+            "No institutionally validated hospital triage protocol is configured. "
+            "AI warning outputs are documentation aids only and must not be treated as validated clinical triage."
+        )
+    )
+
     return {
         "metrics": metrics,
         "protocols": INSTITUTIONAL_REASSESSMENT_PROTOCOLS,
         "priority_protocols": INSTITUTIONAL_PRIORITY_PROTOCOLS,
+        "approved_protocol_configured": protocol_configured,
+        "approved_protocol_name": settings.approved_protocol_name,
+        "protocol_notice": protocol_notice,
         "emergency_warnings": emergency_warnings,
         "items": enriched_items,
     }

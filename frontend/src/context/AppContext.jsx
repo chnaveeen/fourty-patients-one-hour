@@ -53,6 +53,12 @@ export function AppProvider({ children }) {
   const [notifications, setNotifications] = useState([]);
   const [arrivalStats, setArrivalStats] = useState([]);
   const [backendHealth, setBackendHealth] = useState(null);
+  const [protocolStatus, setProtocolStatus] = useState({
+    approvedProtocolConfigured: false,
+    approvedProtocolName: null,
+    protocolNotice:
+      'No institutionally validated hospital triage protocol is configured. AI warning outputs are documentation aids only and must not be treated as validated clinical triage.',
+  });
 
   const [dataLoading, setDataLoading] = useState(false);
   const [dataError, setDataError] = useState('');
@@ -135,6 +141,13 @@ export function AppProvider({ children }) {
             ...prev,
             reassessIntervals: { ...prev.reassessIntervals, ...queueRes.protocols },
           }));
+        }
+        if (queueRes && 'approved_protocol_configured' in queueRes) {
+          setProtocolStatus({
+            approvedProtocolConfigured: Boolean(queueRes.approved_protocol_configured),
+            approvedProtocolName: queueRes.approved_protocol_name || null,
+            protocolNotice: queueRes.protocol_notice || '',
+          });
         }
 
         const mappedStaff = (staffRes?.items || []).map(mapBackendStaffToUi);
@@ -282,8 +295,8 @@ export function AppProvider({ children }) {
 
   const registerPatient = useCallback(
     async (formData) => {
-      const payload = mapUiPatientCreateToBackend(formData, staffList);
       try {
+        const payload = mapUiPatientCreateToBackend(formData, staffList);
         const created = await patientsApi.create(payload);
         const mapped = mapBackendPatientToUi(created, staffList);
         setPatients((prev) => [mapped, ...prev]);
@@ -298,15 +311,17 @@ export function AppProvider({ children }) {
 
         clearDraft();
         addToast({
-          title: `Patient ${mapped.id} saved successfully`,
-          message: 'AI analysis started automatically in the background.',
+          title: `Patient ${mapped.id} saved`,
+          message: 'Patient added to the queue. AI intake analysis is running in the background.',
           type: 'success',
         });
         return mapped;
       } catch (err) {
-        const parsed = extractApiError(err, 'Failed to register patient.');
-        addToast({ title: 'Registration failed', message: parsed.message, type: 'error' });
-        throw new Error(parsed.message);
+        const parsed = extractApiError(err, 'Unable to save patient details. Please check your entries and try again.');
+        addToast({ title: 'Unable to save patient', message: parsed.message, type: 'error' });
+        const wrapped = new Error(parsed.message);
+        wrapped.fieldErrors = parsed.fieldErrors || {};
+        throw wrapped;
       }
     },
     [addToast, clearDraft, currentUser, refreshNotificationsAndStats, staffList]
@@ -405,11 +420,16 @@ export function AppProvider({ children }) {
               ...p,
               aiStatus: 'Completed',
               aiFlags: mapped.aiFlags || [],
+              aiWarningCategory: mapped.warningCategory || p.aiWarningCategory,
+              aiWarningReason: mapped.warningReason || p.aiWarningReason,
+              aiWarningEvidence: mapped.warningEvidence || p.aiWarningEvidence,
+              aiSuggestedRank: mapped.suggestedReviewRank ?? p.aiSuggestedRank,
               aiSummaries: nextSummaries,
               aiSummary: mapped,
             };
           })
         );
+        refreshNotificationsAndStats();
         addToast({
           title: 'AI analysis completed',
           message: `Summary ready for clinical staff review (${patientId}).`,
@@ -544,11 +564,16 @@ export function AppProvider({ children }) {
     [staffList]
   );
 
-  // Automatically poll live queue while any patient has pending or processing background AI analysis
-  const hasPendingAI = useMemo(
-    () => patients.some((p) => p.aiStatus === 'Pending' || p.aiStatus === 'Processing'),
-    [patients]
-  );
+  // Automatically poll live queue while any recently saved/updated patient has pending or processing background AI analysis
+  const hasPendingAI = useMemo(() => {
+    const nowMs = Date.now();
+    return patients.some((p) => {
+      if (p.aiStatus === 'Processing') return true;
+      if (p.aiStatus !== 'Pending') return false;
+      const updatedMs = new Date(p.updatedAt || p.createdAt || 0).getTime();
+      return !Number.isNaN(updatedMs) && nowMs - updatedMs < 120000;
+    });
+  }, [patients]);
 
   useEffect(() => {
     if (!currentUser || !hasPendingAI) return undefined;
@@ -955,6 +980,7 @@ export function AppProvider({ children }) {
     auditLogs,
     arrivalStats,
     backendHealth,
+    protocolStatus,
     dataLoading,
     dataError,
     refreshData,

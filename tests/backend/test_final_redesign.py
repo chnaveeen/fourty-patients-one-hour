@@ -248,3 +248,55 @@ def test_staff_controlled_priority_rbac_queue_sorting_and_audit(
         a["event_type"] == "CLINICAL_PRIORITY_ASSIGNED" and a["target_id"] == "PT-PR-3"
         for a in audits
     )
+
+
+def test_numeric_patient_code_lookup_protocol_notice_and_ack_rbac(
+    client, staff_factory, auth_headers_for
+):
+    """
+    Numeric patient_code matching another patient's numeric PK does not raise 500;
+    queue returns protocol limitation notice; notification acknowledgement requires clinical staff.
+    """
+    nurse = staff_factory(username="ack_nurse", role=StaffRole.NURSE)
+    intake = staff_factory(username="ack_intake", role=StaffRole.INTAKE_STAFF)
+    nurse_h = auth_headers_for(nurse)
+    intake_h = auth_headers_for(intake)
+
+    r1 = client.post(
+        "/api/v1/patients",
+        json={"patient_code": "PT-NUM-1", "full_name": "First Case", "chief_complaint": "Sprain"},
+        headers=intake_h,
+    )
+    assert r1.status_code == 201
+
+    # Second patient has numeric patient_code '1' colliding with first patient's PK id=1
+    r2 = client.post(
+        "/api/v1/patients",
+        json={"patient_code": "01", "full_name": "Numeric Code Case", "chief_complaint": "Chest pain"},
+        headers=intake_h,
+    )
+    assert r2.status_code == 201
+
+    lookup_by_code = client.get("/api/v1/patients/01", headers=nurse_h)
+    assert lookup_by_code.status_code == 200
+    assert lookup_by_code.json()["patient_code"] == "01"
+
+    health = client.get("/api/v1/health").json()
+    assert "ai_configured" in health
+    assert "approved_protocol_configured" in health
+
+    queue_data = client.get("/api/v1/queue", headers=nurse_h).json()
+    assert "approved_protocol_configured" in queue_data
+    assert "protocol_notice" in queue_data
+
+    notifs = client.get("/api/v1/notifications", headers=nurse_h).json()["items"]
+    assert len(notifs) >= 1
+    nid = notifs[0]["id"]
+
+    # Intake Staff cannot acknowledge clinical alerts (403)
+    forb = client.post(f"/api/v1/notifications/{nid}/acknowledge", headers=intake_h)
+    assert forb.status_code == 403
+
+    ok = client.post(f"/api/v1/notifications/{nid}/acknowledge", headers=nurse_h)
+    assert ok.status_code == 200
+    assert ok.json()["acknowledged"] is True

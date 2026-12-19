@@ -51,6 +51,8 @@ def build_health_router() -> APIRouter:
             "database_backend": "sqlite" if settings.is_sqlite else "postgresql-compatible",
             "environment": settings.app_env,
             "version": settings.app_version,
+            "ai_configured": settings.gemini_configured,
+            "approved_protocol_configured": settings.approved_protocol_configured,
             "clinical_safety_mode": "staff-decision-support-only",
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }

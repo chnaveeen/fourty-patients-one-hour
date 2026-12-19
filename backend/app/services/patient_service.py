@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 import math
 from sqlalchemy import func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.app.dependencies import DomainError
@@ -96,22 +97,19 @@ def _ensure_staff_exists(db: Session, staff_id: int | None) -> None:
 def get_patient_by_identifier(
     db: Session, patient_identifier: str, include_archived: bool = False
 ) -> Patient:
-    """Look up a patient by numeric primary key or string patient_code."""
-    stmt = select(Patient)
-    if patient_identifier.isdigit():
-        stmt = stmt.where(
-            or_(
-                Patient.id == int(patient_identifier),
-                Patient.patient_code == patient_identifier,
-            )
-        )
-    else:
-        stmt = stmt.where(Patient.patient_code == patient_identifier)
-
+    """Look up a patient by string patient_code first, then numeric primary key."""
+    cleaned = patient_identifier.strip()
+    code_stmt = select(Patient).where(Patient.patient_code == cleaned)
     if not include_archived:
-        stmt = stmt.where(Patient.is_archived.is_(False))
+        code_stmt = code_stmt.where(Patient.is_archived.is_(False))
+    patient = db.scalar(code_stmt)
 
-    patient = db.scalar(stmt)
+    if patient is None and cleaned.isdigit():
+        id_stmt = select(Patient).where(Patient.id == int(cleaned))
+        if not include_archived:
+            id_stmt = id_stmt.where(Patient.is_archived.is_(False))
+        patient = db.scalar(id_stmt)
+
     if patient is None:
         raise DomainError(
             status_code=404,
@@ -182,11 +180,13 @@ def create_patient(
     patient_code = payload.patient_code or _generate_patient_code(db)
     existing = db.scalar(select(Patient.id).where(Patient.patient_code == patient_code))
     if existing is not None:
-        raise DomainError(
-            status_code=409,
-            code="PATIENT_CODE_CONFLICT",
-            message=f"Patient code '{patient_code}' already exists.",
-        )
+        if payload.patient_code:
+            raise DomainError(
+                status_code=409,
+                code="PATIENT_CODE_CONFLICT",
+                message=f"Patient code '{patient_code}' already exists.",
+            )
+        patient_code = _generate_patient_code(db)
 
     patient = Patient(
         patient_code=patient_code,
@@ -271,7 +271,17 @@ def create_patient(
         commit=False,
     )
 
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        if payload.patient_code:
+            raise DomainError(
+                status_code=409,
+                code="PATIENT_CODE_CONFLICT",
+                message=f"Patient code '{patient_code}' already exists.",
+            ) from exc
+        raise
     db.refresh(patient)
     return to_patient_response(patient)
 
@@ -332,7 +342,17 @@ def update_patient(
             commit=False,
         )
 
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        if payload.patient_code:
+            raise DomainError(
+                status_code=409,
+                code="PATIENT_CODE_CONFLICT",
+                message=f"Patient code '{patient_code}' already exists.",
+            ) from exc
+        raise
     db.refresh(patient)
     return to_patient_response(patient)
 

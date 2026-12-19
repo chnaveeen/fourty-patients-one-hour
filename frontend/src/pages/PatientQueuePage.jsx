@@ -12,7 +12,7 @@ import {
   getReassessmentStatus,
   sortQueuePatients,
 } from '../utils/clinicalHelpers';
-import { canAssignClinicalPriority } from '../utils/permissions';
+import { canAcknowledgeWarnings, canAssignClinicalPriority } from '../utils/permissions';
 
 const PAGE_SIZE = 10;
 
@@ -32,6 +32,7 @@ export default function PatientQueuePage() {
     patients,
     staffList,
     notifications,
+    protocolStatus,
     preferences,
     assignClinicalPriority,
     acknowledgeNotification,
@@ -48,6 +49,7 @@ export default function PatientQueuePage() {
   const [editingPatient, setEditingPatient] = useState(null);
 
   const canPrioritise = canAssignClinicalPriority(currentUser?.role);
+  const canAcknowledge = canAcknowledgeWarnings(currentUser?.role);
 
   useEffect(() => {
     const f = searchParams.get('filter');
@@ -135,7 +137,9 @@ export default function PatientQueuePage() {
       <PotentialEmergencyPanel
         patients={patients}
         notifications={notifications}
+        protocolStatus={protocolStatus}
         canAssignPriority={canPrioritise}
+        canAcknowledge={canAcknowledge}
         onEditPriority={setEditingPatient}
         onAcknowledgeNotification={acknowledgeNotification}
       />
@@ -143,7 +147,8 @@ export default function PatientQueuePage() {
       <div className="alert alert--info" style={{ marginBottom: '16px' }}>
         <ShieldAlert size={18} style={{ flexShrink: 0, marginTop: '2px' }} />
         <span>
-          <strong>Clinical Safety &amp; Priority Separation:</strong> AI warnings highlight documented signs and offer a suggested review order. Qualified staff retain full control over confirmed clinical priority; absence of an AI warning does not confirm a patient is safe.
+          <strong>Clinical Safety &amp; Priority Separation:</strong> AI warnings highlight documented signs and offer a suggested review order. Qualified staff retain full control over confirmed clinical priority; absence of an AI warning does not confirm a patient is safe or non-urgent.{' '}
+          {!protocolStatus?.approvedProtocolConfigured && protocolStatus?.protocolNotice}
         </span>
       </div>
 

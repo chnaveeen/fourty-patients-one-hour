@@ -221,7 +221,7 @@ export default function StaffManagementPage() {
                             — {p.chiefComplaint || 'No complaint recorded'}
                           </span>
                         </div>
-                        <PriorityBadge category={p.reviewCategory} />
+                        <PriorityBadge priority={p.clinicalPriority} />
                       </div>
                     ))}
                   </div>

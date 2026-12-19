@@ -1,3 +1,4 @@
+import logging
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request, status
 from sqlalchemy.orm import Session
 
@@ -15,6 +16,7 @@ from backend.app.security.authorization import StaffRole, require_roles
 from backend.app.services import gemini_service, patient_service
 
 router = APIRouter(prefix="/patients", tags=["Patients"])
+logger = logging.getLogger("forty_patients_api.patients")
 
 ALL_STAFF_ROLES = (
     StaffRole.ADMINISTRATOR,
@@ -75,14 +77,17 @@ def create_patient(
         db, payload, actor=current_staff, ip_address=client_ip
     )
     patient_orm = patient_service.get_patient_by_identifier(db, created.patient_code)
-    gemini_service.enqueue_background_ai_analysis(
-        db,
-        patient=patient_orm,
-        actor=current_staff,
-        background_tasks=background_tasks,
-        trigger_reason="patient_registered",
-        ip_address=client_ip,
-    )
+    try:
+        gemini_service.enqueue_background_ai_analysis(
+            db,
+            patient=patient_orm,
+            actor=current_staff,
+            background_tasks=background_tasks,
+            trigger_reason="patient_registered",
+            ip_address=client_ip,
+        )
+    except Exception as exc:
+        logger.warning("Failed to queue background AI analysis for %s: %s", created.patient_code, exc)
     return patient_service.to_patient_response(patient_orm)
 
 
@@ -103,14 +108,17 @@ def update_patient(
     relevant_changes = patient_service.get_changed_relevant_ai_fields(update_data)
     if relevant_changes:
         patient_orm = patient_service.get_patient_by_identifier(db, updated.patient_code)
-        gemini_service.enqueue_background_ai_analysis(
-            db,
-            patient=patient_orm,
-            actor=current_staff,
-            background_tasks=background_tasks,
-            trigger_reason="patient_updated",
-            ip_address=client_ip,
-        )
+        try:
+            gemini_service.enqueue_background_ai_analysis(
+                db,
+                patient=patient_orm,
+                actor=current_staff,
+                background_tasks=background_tasks,
+                trigger_reason="patient_updated",
+                ip_address=client_ip,
+            )
+        except Exception as exc:
+            logger.warning("Failed to queue background AI reanalysis for %s: %s", updated.patient_code, exc)
         return patient_service.to_patient_response(patient_orm)
     return updated
 

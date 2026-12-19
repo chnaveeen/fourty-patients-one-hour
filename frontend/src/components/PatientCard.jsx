@@ -75,11 +75,15 @@ export default function PatientCard({
           )}
         </div>
 
-        {patient.aiWarningReason && (
+        {patient.aiWarningCategory === 'No AI Warning Identified' ? (
+          <div style={{ color: 'var(--color-text-secondary)', fontWeight: 500, fontSize: '0.8rem' }}>
+            No warning identified in documented intake — does not confirm patient is safe or non-urgent.
+          </div>
+        ) : patient.aiWarningReason ? (
           <div style={{ color: isEmergencyWarning ? '#7F1D1D' : 'var(--color-text-primary)', fontWeight: 500 }}>
             <strong>Reason:</strong> {patient.aiWarningReason}
           </div>
-        )}
+        ) : null}
 
         {evidence.length > 0 && (
           <div style={{ fontSize: '0.8rem', color: 'var(--color-text-secondary)' }}>

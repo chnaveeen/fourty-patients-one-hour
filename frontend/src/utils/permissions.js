@@ -45,6 +45,14 @@ export function canApproveAISummary(role) {
   ].includes(role);
 }
 
+export function canAcknowledgeWarnings(role) {
+  return [
+    STAFF_ROLES.ADMINISTRATOR,
+    STAFF_ROLES.DOCTOR,
+    STAFF_ROLES.NURSE,
+  ].includes(role);
+}
+
 export function canManagePatients(role) {
   return Object.values(STAFF_ROLES).includes(role);
 }

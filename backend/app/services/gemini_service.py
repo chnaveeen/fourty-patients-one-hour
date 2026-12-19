@@ -9,8 +9,10 @@ from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
 import httpx
-import httpx2
-import requests
+try:
+    import requests
+except ImportError:
+    requests = None
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -129,17 +131,16 @@ def _map_genai_exception(exc: Exception, operation: str) -> DomainError:
             message=f"Gemini API returned an error during {operation}.",
         )
 
-    if isinstance(
-        exc,
-        (
-            ConnectionError,
-            TimeoutError,
-            OSError,
-            httpx.HTTPError,
-            httpx2.HTTPError,
-            requests.RequestException,
-        ),
-    ):
+    network_errors: tuple[type[BaseException], ...] = (
+        ConnectionError,
+        TimeoutError,
+        OSError,
+        httpx.HTTPError,
+    )
+    if requests is not None:
+        network_errors = (*network_errors, requests.RequestException)
+
+    if isinstance(exc, network_errors):
         return DomainError(
             status_code=503,
             code="AI_NETWORK_ERROR",

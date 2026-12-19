@@ -17,7 +17,7 @@ import PotentialEmergencyPanel from '../components/PotentialEmergencyPanel';
 import StatCard from '../components/StatCard';
 import { useApp } from '../hooks/useApp';
 import { sortQueuePatients } from '../utils/clinicalHelpers';
-import { canAssignClinicalPriority } from '../utils/permissions';
+import { canAcknowledgeWarnings, canAssignClinicalPriority } from '../utils/permissions';
 
 export default function DashboardPage() {
   const {
@@ -25,6 +25,7 @@ export default function DashboardPage() {
     patients,
     staffList,
     notifications,
+    protocolStatus,
     metrics,
     preferences,
     dataLoading,
@@ -36,6 +37,7 @@ export default function DashboardPage() {
   const [editingPatient, setEditingPatient] = useState(null);
 
   const canPrioritise = canAssignClinicalPriority(currentUser?.role);
+  const canAcknowledge = canAcknowledgeWarnings(currentUser?.role);
 
   const currentQueuePreview = useMemo(() => {
     return sortQueuePatients(patients, 'staff').slice(0, 8);
@@ -67,7 +69,9 @@ export default function DashboardPage() {
       <PotentialEmergencyPanel
         patients={patients}
         notifications={notifications}
+        protocolStatus={protocolStatus}
         canAssignPriority={canPrioritise}
+        canAcknowledge={canAcknowledge}
         onEditPriority={setEditingPatient}
         onAcknowledgeNotification={acknowledgeNotification}
       />

@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
+from backend.app.config import get_settings
 from backend.app.database import get_db
 from backend.app.models.user import Staff
 from backend.app.safety.escalation import (
@@ -41,7 +42,10 @@ def get_arrival_stats(
 def get_protocols(
     _current_staff: Staff = Depends(require_roles(*ALL_STAFF_ROLES)),
 ):
+    settings = get_settings()
     return {
         "reassessment_intervals": INSTITUTIONAL_REASSESSMENT_PROTOCOLS,
         "priority_protocols": INSTITUTIONAL_PRIORITY_PROTOCOLS,
+        "approved_protocol_configured": settings.approved_protocol_configured,
+        "approved_protocol_name": settings.approved_protocol_name,
     }
