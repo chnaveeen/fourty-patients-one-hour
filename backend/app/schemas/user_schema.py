@@ -45,3 +45,20 @@ class StaffListResponse(BaseModel):
     page: int
     page_size: int
     total_pages: int
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(..., min_length=1, max_length=80)
+    password: str = Field(..., min_length=1, max_length=128)
+
+
+class TokenResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    expires_in: int
+    staff: StaffResponse
+
+
+class LogoutResponse(BaseModel):
+    message: str
+

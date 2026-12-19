@@ -1,16 +1,16 @@
 :root {
-  /* Core Healthcare Command Palette */
+  /* Clean Hospital Palette: White, Blue, Subtle Grey */
   --color-primary: #142b45;
   --color-primary-hover: #0f2237;
   --color-primary-soft: #e8eef5;
-  --color-secondary: #0d9488;
-  --color-secondary-hover: #0b7c72;
-  --color-secondary-soft: #e6f6f4;
+  --color-secondary: #2563eb;
+  --color-secondary-hover: #1d4ed8;
+  --color-secondary-soft: #eff6ff;
 
-  --color-bg: #f5f7fa;
+  --color-bg: #f8fafc;
   --color-surface: #ffffff;
   --color-surface-muted: #f8fafc;
-  --color-text-primary: #172b4d;
+  --color-text-primary: #1e293b;
   --color-text-secondary: #64748b;
   --color-text-muted: #94a3b8;
   --color-border: #e2e8f0;
@@ -71,9 +71,9 @@
   --shadow-lg: 0 12px 28px rgba(15, 23, 42, 0.14);
 
   /* Layout Dimensions */
-  --sidebar-width: 260px;
-  --sidebar-collapsed-width: 76px;
-  --navbar-height: 68px;
+  --sidebar-width: 240px;
+  --sidebar-collapsed-width: 72px;
+  --navbar-height: 64px;
 
   font-family: var(--font-sans);
   font-size: 16px;
@@ -97,6 +97,7 @@ body {
   margin: 0;
   padding: 0;
   min-height: 100%;
+  overflow-x: hidden;
   background-color: var(--color-bg);
   color: var(--color-text-primary);
 }

@@ -30,8 +30,10 @@ class Patient(Base):
     )
 
     chief_complaint: Mapped[str] = mapped_column(String(500), nullable=False)
+    onset_duration: Mapped[str | None] = mapped_column(String(255), nullable=True)
     symptoms: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     medical_history: Mapped[str | None] = mapped_column(Text, nullable=True)
+    additional_observations: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     allergies: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     allergy_status: Mapped[str] = mapped_column(
@@ -43,10 +45,36 @@ class Patient(Base):
         String(24), nullable=False, default="not_assessed"
     )
 
-    # Staff-controlled workflow label (not an algorithmic clinical triage score)
+    # Staff-controlled workflow & clinical protocol priority labels (never algorithmically determined)
     review_category: Mapped[str] = mapped_column(
         String(40), nullable=False, default="Needs review", index=True
     )
+    clinical_priority: Mapped[str] = mapped_column(
+        String(60), nullable=False, default="Unassigned", index=True
+    )
+    priority_assigned_by_staff_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("staff.id", ondelete="SET NULL"), nullable=True
+    )
+    priority_assigned_by_name: Mapped[str | None] = mapped_column(String(150), nullable=True)
+    priority_assigned_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    priority_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    review_status: Mapped[str] = mapped_column(
+        String(48), nullable=False, default="Awaiting Staff Assessment", index=True
+    )
+
+    # Automatic background Gemini analysis status, warnings, and non-diagnostic flags
+    ai_status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="Pending", index=True
+    )
+    ai_flags: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    ai_warning_category: Mapped[str] = mapped_column(
+        String(60), nullable=False, default="AI Analysis Pending/Failed", index=True
+    )
+    ai_warning_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ai_warning_evidence: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    ai_suggested_rank: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     # Relationship preparation for staff assignment & future clinical modules
     assigned_staff_id: Mapped[int | None] = mapped_column(
@@ -56,6 +84,23 @@ class Patient(Base):
         "Staff",
         back_populates="assigned_patients",
         foreign_keys=[assigned_staff_id],
+    )
+
+    last_reassessment_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
+
+    vital_signs = relationship(
+        "VitalSign",
+        back_populates="patient",
+        order_by="desc(VitalSign.recorded_at)",
+        cascade="all, delete-orphan",
+    )
+    reassessments = relationship(
+        "Reassessment",
+        back_populates="patient",
+        order_by="desc(Reassessment.completed_at)",
+        cascade="all, delete-orphan",
     )
 
     # Controlled archival flags instead of irreversible deletion of clinical records

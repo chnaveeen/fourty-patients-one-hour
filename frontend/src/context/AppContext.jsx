@@ -1,32 +1,71 @@
-import { createContext, useCallback, useMemo, useState } from 'react';
+import { createContext, useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  DEMO_ARRIVAL_STATS,
-  DEMO_STAFF,
-  INITIAL_DEMO_AUDIT_LOGS,
-  INITIAL_DEMO_NOTIFICATIONS,
-  INITIAL_DEMO_PATIENTS,
-} from '../services/mockData';
+  extractApiError,
+  getStoredToken,
+  setAuthFailureHandler,
+  setStoredToken,
+} from '../services/apiClient';
+import {
+  aiApi,
+  auditApi,
+  authApi,
+  healthApi,
+  notificationsApi,
+  patientsApi,
+  queueApi,
+  reassessmentsApi,
+  staffApi,
+  vitalsApi,
+} from '../services/apiService';
+import {
+  mapBackendAISummaryToUi,
+  mapBackendAuditToUi,
+  mapBackendNotificationToUi,
+  mapBackendPatientToUi,
+  mapBackendReassessmentToUi,
+  mapBackendStaffToUi,
+  mapBackendVitalToUi,
+  mapUiPatientCreateToBackend,
+  mapUiVitalToBackend,
+} from '../services/mappers';
 import {
   getMissingPatientFields,
   getReassessmentStatus,
 } from '../utils/clinicalHelpers';
+import {
+  canArchivePatient,
+  canViewAuditLogs,
+  canViewStaff,
+} from '../utils/permissions';
 
 export const AppContext = createContext(null);
 
 const DRAFT_STORAGE_KEY = 'fp1h_registration_draft_v1';
 
 export function AppProvider({ children }) {
-  const [patients, setPatients] = useState(INITIAL_DEMO_PATIENTS);
-  const [staffList, setStaffList] = useState(DEMO_STAFF);
-  const [currentUser, setCurrentUser] = useState(DEMO_STAFF[1]); // Marcus Reid, RN (Charge Nurse)
-  const [notifications, setNotifications] = useState(INITIAL_DEMO_NOTIFICATIONS);
-  const [auditLogs, setAuditLogs] = useState(INITIAL_DEMO_AUDIT_LOGS);
-  const [arrivalStats] = useState(DEMO_ARRIVAL_STATS);
+  const [currentUser, setCurrentUser] = useState(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authError, setAuthError] = useState('');
+
+  const [patients, setPatients] = useState([]);
+  const [staffList, setStaffList] = useState([]);
+  const [auditLogs, setAuditLogs] = useState([]);
+  const [notifications, setNotifications] = useState([]);
+  const [arrivalStats, setArrivalStats] = useState([]);
+  const [backendHealth, setBackendHealth] = useState(null);
+  const [protocolStatus, setProtocolStatus] = useState({
+    approvedProtocolConfigured: false,
+    approvedProtocolName: null,
+    protocolNotice:
+      'No institutionally validated hospital triage protocol is configured. AI warning outputs are documentation aids only and must not be treated as validated clinical triage.',
+  });
+
+  const [dataLoading, setDataLoading] = useState(false);
+  const [dataError, setDataError] = useState('');
   const [toasts, setToasts] = useState([]);
-  const [sessionLocked, setSessionLocked] = useState(false);
 
   const [preferences, setPreferences] = useState({
-    tableDensity: 'comfortable', // 'comfortable' | 'compact'
+    tableDensity: 'comfortable',
     reassessIntervals: {
       'Immediate review': 15,
       'Urgent review': 30,
@@ -49,9 +88,9 @@ export function AppProvider({ children }) {
   }, []);
 
   const addToast = useCallback(
-    ({ title, message, type = 'info', duration = 4200 }) => {
+    ({ title, message, type = 'info', duration = 3800 }) => {
       const id = `TST-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      setToasts((prev) => [...prev, { id, title, message, type }]);
+      setToasts((prev) => [...prev.slice(-2), { id, title, message, type }]);
       if (duration > 0) {
         setTimeout(() => {
           dismissToast(id);
@@ -61,34 +100,184 @@ export function AppProvider({ children }) {
     [dismissToast]
   );
 
-  const appendAuditLog = useCallback(
-    ({ action, patientId, previousValue, newValue, reason }) => {
-      const entry = {
-        id: `AUD-${Date.now().toString().slice(-5)}`,
-        staffMember: currentUser.name,
-        action,
-        patientId,
-        previousValue: previousValue ?? '—',
-        newValue: newValue ?? '—',
-        reason: reason || 'Not specified',
-        timestamp: new Date().toISOString(),
-      };
-      setAuditLogs((prev) => [entry, ...prev]);
+  const clearAuthError = useCallback(() => setAuthError(''), []);
+
+  const refreshNotificationsAndStats = useCallback(async () => {
+    try {
+      const [notifRes, statsRes] = await Promise.all([
+        notificationsApi.list(),
+        queueApi.arrivalStats(60),
+      ]);
+        const mapped = (notifRes?.items || []).map(mapBackendNotificationToUi);
+        setNotifications(mapped);
+        setArrivalStats(statsRes?.buckets || []);
+      } catch {
+        // Ignore background refresh error when primary operation succeeded
+      }
+    }, []);
+
+  const loadWorkspaceData = useCallback(
+    async (userObj) => {
+      if (!userObj) return;
+      setDataLoading(true);
+      setDataError('');
+      try {
+        const [healthRes, queueRes, statsRes, notifRes, staffRes, auditRes] = await Promise.all([
+          healthApi.check().catch(() => null),
+          queueApi.snapshot(),
+          queueApi.arrivalStats(60).catch(() => ({ buckets: [] })),
+          notificationsApi.list().catch(() => ({ items: [] })),
+          canViewStaff(userObj.role)
+            ? staffApi.list({ page: 1, page_size: 100 }).catch(() => ({ items: [] }))
+            : Promise.resolve({ items: [] }),
+          canViewAuditLogs(userObj.role)
+            ? auditApi.list({ page: 1, page_size: 50 }).catch(() => ({ items: [] }))
+            : Promise.resolve({ items: [] }),
+        ]);
+
+        if (healthRes) setBackendHealth(healthRes);
+        if (queueRes?.protocols) {
+          setPreferences((prev) => ({
+            ...prev,
+            reassessIntervals: { ...prev.reassessIntervals, ...queueRes.protocols },
+          }));
+        }
+        if (queueRes && 'approved_protocol_configured' in queueRes) {
+          setProtocolStatus({
+            approvedProtocolConfigured: Boolean(queueRes.approved_protocol_configured),
+            approvedProtocolName: queueRes.approved_protocol_name || null,
+            protocolNotice: queueRes.protocol_notice || '',
+          });
+        }
+
+        const mappedStaff = (staffRes?.items || []).map(mapBackendStaffToUi);
+        setStaffList(mappedStaff);
+
+        setPatients((prev) => {
+          const prevMap = new Map(prev.map((p) => [p.id, p]));
+          return (queueRes?.items || []).map((bp) =>
+            mapBackendPatientToUi(bp, mappedStaff, prevMap.get(bp.patient_code))
+          );
+        });
+
+        setArrivalStats(statsRes?.buckets || []);
+        setNotifications((notifRes?.items || []).map(mapBackendNotificationToUi));
+        setAuditLogs((auditRes?.items || []).map(mapBackendAuditToUi));
+      } catch (err) {
+        const parsed = extractApiError(err, 'Unable to load patient records right now.');
+        setDataError(parsed.message);
+      } finally {
+        setDataLoading(false);
+      }
     },
-    [currentUser.name]
+    []
   );
+
+  // Register global 401 handler for expired / invalid session
+  useEffect(() => {
+    setAuthFailureHandler(({ message }) => {
+      setCurrentUser(null);
+      setPatients([]);
+      setStaffList([]);
+      setAuditLogs([]);
+      setAuthError(message);
+    });
+    return () => setAuthFailureHandler(null);
+  }, []);
+
+  // Restore session on mount if JWT exists
+  useEffect(() => {
+    let active = true;
+    async function restoreSession() {
+      const token = getStoredToken();
+      if (!token) {
+        if (active) setAuthLoading(false);
+        return;
+      }
+      try {
+        const me = await authApi.me();
+        if (!active) return;
+        const mappedUser = mapBackendStaffToUi(me);
+        setCurrentUser(mappedUser);
+        await loadWorkspaceData(mappedUser);
+      } catch (err) {
+        if (!active) return;
+        setStoredToken(null);
+        setCurrentUser(null);
+        setAuthError('Your session has ended. Please sign in again.');
+      } finally {
+        if (active) setAuthLoading(false);
+      }
+    }
+    restoreSession();
+    return () => {
+      active = false;
+    };
+  }, [loadWorkspaceData]);
+
+  const login = useCallback(
+    async (username, password) => {
+      try {
+        const data = await authApi.login({ username, password });
+        setStoredToken(data.access_token);
+        const mappedUser = mapBackendStaffToUi(data.staff);
+        setCurrentUser(mappedUser);
+        setAuthError('');
+        await loadWorkspaceData(mappedUser);
+        addToast({
+          title: 'Signed in',
+          message: `Welcome, ${mappedUser.name} (${mappedUser.role}).`,
+          type: 'success',
+        });
+        return mappedUser;
+      } catch (err) {
+        const parsed = extractApiError(err, 'Invalid username or password.');
+        setAuthError(parsed.message);
+        throw new Error(parsed.message);
+      }
+    },
+    [addToast, loadWorkspaceData]
+  );
+
+  const logout = useCallback(async () => {
+    try {
+      if (getStoredToken()) {
+        await authApi.logout();
+      }
+    } catch {
+      // Ignore network/401 errors during logout cleanup
+    } finally {
+      setStoredToken(null);
+      setCurrentUser(null);
+      setPatients([]);
+      setStaffList([]);
+      setAuditLogs([]);
+      setNotifications([]);
+      setToasts([]);
+      addToast({
+        title: 'Signed out',
+        message: 'You have been signed out safely.',
+        type: 'info',
+      });
+    }
+  }, [addToast]);
+
+  const refreshData = useCallback(async () => {
+    if (!currentUser) return;
+    await loadWorkspaceData(currentUser);
+  }, [currentUser, loadWorkspaceData]);
 
   const saveDraft = useCallback(
     (draftData) => {
       try {
         localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(draftData));
       } catch {
-        // Ignore storage quota errors in demo mode
+        // Ignore storage errors
       }
       setRegistrationDraft(draftData);
       addToast({
-        title: 'Registration draft saved',
-        message: 'Saved locally in demonstration mode. Incomplete fields remain flagged.',
+        title: 'Registration draft saved locally',
+        message: 'You can resume and submit this intake draft anytime.',
         type: 'info',
       });
     },
@@ -105,474 +294,668 @@ export function AppProvider({ children }) {
   }, []);
 
   const registerPatient = useCallback(
-    (formData) => {
-      const nextNum = 1042 + patients.length;
-      const patientId = formData.patientId?.trim() || `PT-${nextNum}`;
-      const nowIso = new Date().toISOString();
+    async (formData) => {
+      try {
+        const payload = mapUiPatientCreateToBackend(formData, staffList);
+        const created = await patientsApi.create(payload);
+        const mapped = mapBackendPatientToUi(created, staffList);
+        setPatients((prev) => [mapped, ...prev]);
 
-      const hasAnyVital = [
-        formData.heartRate,
-        formData.systolicBp,
-        formData.diastolicBp,
-        formData.respiratoryRate,
-        formData.spo2,
-        formData.temperature,
-        formData.painScore,
-      ].some((val) => val !== '' && val !== null && val !== undefined);
+        refreshNotificationsAndStats();
+        if (currentUser && canViewAuditLogs(currentUser.role)) {
+          auditApi
+            .list({ page: 1, page_size: 50 })
+            .then((res) => setAuditLogs((res?.items || []).map(mapBackendAuditToUi)))
+            .catch(() => {});
+        }
 
-      const initialVitals = hasAnyVital
-        ? [
-            {
-              id: `VT-${patientId}-1`,
-              recordedAt: nowIso,
-              recordedBy: currentUser.name,
-              heartRate: formData.heartRate !== '' ? Number(formData.heartRate) : null,
-              systolicBp: formData.systolicBp !== '' ? Number(formData.systolicBp) : null,
-              diastolicBp: formData.diastolicBp !== '' ? Number(formData.diastolicBp) : null,
-              respiratoryRate:
-                formData.respiratoryRate !== '' ? Number(formData.respiratoryRate) : null,
-              spo2: formData.spo2 !== '' ? Number(formData.spo2) : null,
-              temperature: formData.temperature !== '' ? Number(formData.temperature) : null,
-              painScore: formData.painScore !== '' ? Number(formData.painScore) : null,
-              consciousness: formData.consciousness || 'Not assessed',
-              notes: formData.vitalNotes || 'Baseline intake reading.',
-            },
-          ]
-        : [];
-
-      const parsedSymptoms = formData.symptomsText
-        ? formData.symptomsText
-            .split(',')
-            .map((s) => s.trim())
-            .filter(Boolean)
-        : [];
-
-      const parsedMeds = formData.medicationsText
-        ? formData.medicationsText
-            .split(',')
-            .map((s) => s.trim())
-            .filter(Boolean)
-        : [];
-
-      const parsedAllergies = formData.allergiesText
-        ? formData.allergiesText
-            .split(',')
-            .map((s) => s.trim())
-            .filter(Boolean)
-        : [];
-
-      const newPatient = {
-        id: patientId,
-        displayName: formData.displayName?.trim() || `Synthetic Case #${nextNum}`,
-        age: formData.age !== '' ? Number(formData.age) : null,
-        sex: formData.sex || '',
-        arrivalMode: formData.arrivalMode || 'Walk-in',
-        arrivalTime: nowIso,
-        chiefComplaint: formData.chiefComplaint?.trim() || '',
-        onsetNotes: formData.onsetNotes?.trim() || '',
-        reviewCategory: formData.reviewCategory || 'Needs review',
-        awaitingReview: true,
-        assignedStaff: formData.assignedStaff || '',
-        symptoms: parsedSymptoms,
-        medicalHistory: formData.medicalHistory?.trim() || '',
-        medications: parsedMeds,
-        medicationStatus:
-          formData.medicationStatus ||
-          (parsedMeds.length > 0 ? 'recorded' : 'not_assessed'),
-        allergies: parsedAllergies,
-        allergyStatus:
-          formData.allergyStatus ||
-          (parsedAllergies.length > 0 ? 'recorded' : 'not_assessed'),
-        allergiesRecorded:
-          formData.allergyStatus === 'none_reported' || parsedAllergies.length > 0,
-        additionalObservations: formData.additionalObservations?.trim() || '',
-        lastReassessmentAt: null,
-        vitalsHistory: initialVitals,
-        reassessments: [],
-        aiSummary: null,
-      };
-
-      const missing = getMissingPatientFields(newPatient);
-      setPatients((prev) => [newPatient, ...prev]);
-
-      appendAuditLog({
-        action: missing.length > 0 ? 'Partial Patient Registration' : 'Patient Registration',
-        patientId,
-        previousValue: 'None',
-        newValue: `${newPatient.reviewCategory}${missing.length > 0 ? ` (${missing.length} missing fields)` : ''}`,
-        reason:
-          missing.length > 0
-            ? `Intake submitted with ${missing.length} incomplete field(s) flagged.`
-            : 'Complete baseline intake registration submitted.',
-      });
-
-      if (missing.length > 0) {
-        setNotifications((prev) => [
-          {
-            id: `NTF-${Date.now().toString().slice(-5)}`,
-            patientId,
-            title: `Incomplete Record Flagged — ${patientId}`,
-            message: `${missing.length} missing field(s): ${missing.slice(0, 3).join(', ')}${missing.length > 3 ? '...' : ''}`,
-            severity: 'medium',
-            createdAt: nowIso,
-            acknowledged: false,
-            acknowledgedBy: null,
-            acknowledgedAt: null,
-          },
-          ...prev,
-        ]);
+        clearDraft();
+        addToast({
+          title: `Patient ${mapped.id} saved`,
+          message: 'Patient added to the queue. AI intake analysis is running in the background.',
+          type: 'success',
+        });
+        return mapped;
+      } catch (err) {
+        const parsed = extractApiError(err, 'Unable to save patient details. Please check your entries and try again.');
+        addToast({ title: 'Unable to save patient', message: parsed.message, type: 'error' });
+        const wrapped = new Error(parsed.message);
+        wrapped.fieldErrors = parsed.fieldErrors || {};
+        throw wrapped;
       }
-
-      clearDraft();
-      addToast({
-        title: `Patient ${patientId} registered`,
-        message:
-          missing.length > 0
-            ? `Added to queue with ${missing.length} missing field warning(s).`
-            : 'Added to live patient queue.',
-        type: missing.length > 0 ? 'warning' : 'success',
-      });
-
-      return newPatient;
     },
-    [addToast, appendAuditLog, clearDraft, currentUser.name, patients.length]
+    [addToast, clearDraft, currentUser, refreshNotificationsAndStats, staffList]
+  );
+
+  const updatePatientRecord = useCallback(
+    async (patientId, backendPayload, successTitle = 'Patient record updated') => {
+      try {
+        const updated = await patientsApi.update(patientId, backendPayload);
+        let updatedMapped = null;
+        setPatients((prev) => {
+          const next = prev.map((p) => {
+            if (p.id !== patientId && String(p.numericId) !== String(patientId)) return p;
+            updatedMapped = mapBackendPatientToUi(updated, staffList, p);
+            return updatedMapped;
+          });
+          if (!updatedMapped) {
+            updatedMapped = mapBackendPatientToUi(updated, staffList);
+            next.unshift(updatedMapped);
+          }
+          return next;
+        });
+
+        refreshNotificationsAndStats();
+        if (currentUser && canViewAuditLogs(currentUser.role)) {
+          auditApi
+            .list({ page: 1, page_size: 50 })
+            .then((res) => setAuditLogs((res?.items || []).map(mapBackendAuditToUi)))
+            .catch(() => {});
+        }
+
+        addToast({
+          title: successTitle,
+          message: `Saved changes for ${updated.patient_code}.`,
+          type: 'success',
+        });
+        return updatedMapped;
+      } catch (err) {
+        const parsed = extractApiError(err, 'Failed to update patient record.');
+        addToast({ title: 'Update failed', message: parsed.message, type: 'error' });
+        throw new Error(parsed.message);
+      }
+    },
+    [addToast, currentUser, refreshNotificationsAndStats, staffList]
+  );
+
+  const assignClinicalPriority = useCallback(
+    async (patientId, { clinicalPriority, reviewStatus, assignedStaffId, reason }) => {
+      try {
+        const updated = await reassessmentsApi.assignPriority(patientId, {
+          clinical_priority: clinicalPriority,
+          review_status: reviewStatus || null,
+          assigned_staff_id: assignedStaffId ? Number(assignedStaffId) : null,
+          reason,
+        });
+        let updatedMapped = null;
+        setPatients((prev) =>
+          prev.map((p) => {
+            if (p.id !== patientId && String(p.numericId) !== String(patientId)) return p;
+            updatedMapped = mapBackendPatientToUi(updated, staffList, p);
+            return updatedMapped;
+          })
+        );
+        refreshNotificationsAndStats();
+        if (currentUser && canViewAuditLogs(currentUser.role)) {
+          auditApi
+            .list({ page: 1, page_size: 50 })
+            .then((r) => setAuditLogs((r?.items || []).map(mapBackendAuditToUi)))
+            .catch(() => {});
+        }
+        addToast({
+          title: 'Clinical priority updated',
+          message: `${updated.patient_code}: ${updated.clinical_priority}`,
+          type: 'success',
+        });
+        return updatedMapped;
+      } catch (err) {
+        const parsed = extractApiError(err, 'Unable to update clinical priority.');
+        addToast({ title: 'Priority update failed', message: parsed.message, type: 'error' });
+        throw new Error(parsed.message);
+      }
+    },
+    [addToast, currentUser, refreshNotificationsAndStats, staffList]
+  );
+
+  const retryPatientAIAnalysis = useCallback(
+    async (patientId) => {
+      try {
+        const raw = await aiApi.retry(patientId);
+        const mapped = mapBackendAISummaryToUi(raw);
+        setPatients((prev) =>
+          prev.map((p) => {
+            if (p.id !== patientId) return p;
+            const nextSummaries = [mapped, ...(p.aiSummaries || []).filter((s) => s.jobStatus !== 'Failed')];
+            return {
+              ...p,
+              aiStatus: 'Completed',
+              aiFlags: mapped.aiFlags || [],
+              aiWarningCategory: mapped.warningCategory || p.aiWarningCategory,
+              aiWarningReason: mapped.warningReason || p.aiWarningReason,
+              aiWarningEvidence: mapped.warningEvidence || p.aiWarningEvidence,
+              aiSuggestedRank: mapped.suggestedReviewRank ?? p.aiSuggestedRank,
+              aiSummaries: nextSummaries,
+              aiSummary: mapped,
+            };
+          })
+        );
+        refreshNotificationsAndStats();
+        addToast({
+          title: 'AI analysis completed',
+          message: `Summary ready for clinical staff review (${patientId}).`,
+          type: 'success',
+        });
+        return mapped;
+      } catch (err) {
+        const parsed = extractApiError(
+          err,
+          'AI analysis is temporarily unavailable. Staff can continue patient assessment.'
+        );
+        addToast({ title: 'AI analysis unavailable', message: parsed.message, type: 'warning' });
+        throw new Error(parsed.message);
+      }
+    },
+    [addToast]
   );
 
   const updateReviewCategory = useCallback(
-    (patientId, newCategory, reason) => {
-      let prevCategory = '';
-      setPatients((prev) =>
-        prev.map((p) => {
-          if (p.id !== patientId) return p;
-          prevCategory = p.reviewCategory;
-          return {
-            ...p,
-            reviewCategory: newCategory,
-            awaitingReview: newCategory === 'Needs review',
-          };
-        })
-      );
-
-      appendAuditLog({
-        action: 'Updated Staff Review Category',
-        patientId,
-        previousValue: prevCategory,
-        newValue: newCategory,
-        reason,
-      });
-
-      addToast({
-        title: 'Review category updated',
-        message: `${patientId} moved from ${prevCategory} to ${newCategory}.`,
-        type: 'success',
-      });
+    async (patientId, newCategory, reason) => {
+      try {
+        const updated = await reassessmentsApi.updateCategory(patientId, {
+          review_category: newCategory,
+          reason,
+        });
+        let updatedMapped = null;
+        setPatients((prev) =>
+          prev.map((p) => {
+            if (p.id !== patientId && String(p.numericId) !== String(patientId)) return p;
+            updatedMapped = mapBackendPatientToUi(updated, staffList, p);
+            return updatedMapped;
+          })
+        );
+        refreshNotificationsAndStats();
+        if (currentUser && canViewAuditLogs(currentUser.role)) {
+          auditApi
+            .list({ page: 1, page_size: 50 })
+            .then((r) => setAuditLogs((r?.items || []).map(mapBackendAuditToUi)))
+            .catch(() => {});
+        }
+        addToast({
+          title: 'Review category updated',
+          message: `${updated.patient_code} set to ${newCategory}.`,
+          type: 'success',
+        });
+        return updatedMapped;
+      } catch (err) {
+        const parsed = extractApiError(err, 'Unable to update review category.');
+        addToast({ title: 'Update failed', message: parsed.message, type: 'error' });
+        throw new Error(parsed.message);
+      }
     },
-    [addToast, appendAuditLog]
+    [addToast, currentUser, refreshNotificationsAndStats, staffList]
   );
 
   const assignPatientStaff = useCallback(
-    (patientId, staffName, reason = 'Shift workload assignment') => {
-      let prevStaff = 'Unassigned';
-      setPatients((prev) =>
-        prev.map((p) => {
-          if (p.id !== patientId) return p;
-          prevStaff = p.assignedStaff || 'Unassigned';
-          return { ...p, assignedStaff: staffName };
-        })
-      );
-
-      appendAuditLog({
-        action: 'Updated Assigned Staff',
+    async (patientId, staffName) => {
+      const matched = staffList.find((s) => s.name === staffName);
+      return updatePatientRecord(
         patientId,
-        previousValue: prevStaff,
-        newValue: staffName || 'Unassigned',
-        reason,
-      });
-
-      addToast({
-        title: 'Staff assignment updated',
-        message: `${patientId} assigned to ${staffName || 'Unassigned'}.`,
-        type: 'info',
-      });
+        { assigned_staff_id: matched ? matched.numericId : null },
+        'Assigned staff updated'
+      );
     },
-    [addToast, appendAuditLog]
+    [staffList, updatePatientRecord]
   );
 
-  const addVitalSigns = useCallback(
-    (patientId, vitalInput) => {
-      const nowIso = new Date().toISOString();
-      const newReading = {
-        id: `VT-${patientId}-${Date.now().toString().slice(-4)}`,
-        recordedAt: nowIso,
-        recordedBy: currentUser.name,
-        heartRate: vitalInput.heartRate !== '' ? Number(vitalInput.heartRate) : null,
-        systolicBp: vitalInput.systolicBp !== '' ? Number(vitalInput.systolicBp) : null,
-        diastolicBp: vitalInput.diastolicBp !== '' ? Number(vitalInput.diastolicBp) : null,
-        respiratoryRate:
-          vitalInput.respiratoryRate !== '' ? Number(vitalInput.respiratoryRate) : null,
-        spo2: vitalInput.spo2 !== '' ? Number(vitalInput.spo2) : null,
-        temperature: vitalInput.temperature !== '' ? Number(vitalInput.temperature) : null,
-        painScore: vitalInput.painScore !== '' ? Number(vitalInput.painScore) : null,
-        consciousness: vitalInput.consciousness || 'Not assessed',
-        notes: vitalInput.notes?.trim() || '',
-      };
-
-      let prevSummary = 'No prior vitals';
-      setPatients((prev) =>
-        prev.map((p) => {
-          if (p.id !== patientId) return p;
-          const prevLatest = p.vitalsHistory[0];
-          if (prevLatest) {
-            prevSummary = `HR ${prevLatest.heartRate ?? '—'}, BP ${prevLatest.systolicBp ?? '—'}/${prevLatest.diastolicBp ?? '—'}, SpO2 ${prevLatest.spo2 ?? '—'}%`;
-          }
-          return {
-            ...p,
-            vitalsHistory: [newReading, ...p.vitalsHistory],
-          };
-        })
-      );
-
-      const newSummary = `HR ${newReading.heartRate ?? '—'}, BP ${newReading.systolicBp ?? '—'}/${newReading.diastolicBp ?? '—'}, SpO2 ${newReading.spo2 ?? '—'}%`;
-
-      appendAuditLog({
-        action: 'Recorded Vital Signs',
-        patientId,
-        previousValue: prevSummary,
-        newValue: newSummary,
-        reason: vitalInput.notes?.trim() || 'Routine vital signs observation.',
-      });
-
-      addToast({
-        title: 'Vital signs recorded',
-        message: `New observation saved for ${patientId}. Missing fields remain flagged.`,
-        type: 'success',
-      });
+  const archivePatient = useCallback(
+    async (patientId, reason) => {
+      if (!currentUser || !canArchivePatient(currentUser.role)) {
+        const msg = 'Only Administrator or Doctor roles can archive patient records.';
+        addToast({ title: 'Permission denied', message: msg, type: 'error' });
+        throw new Error(msg);
+      }
+      try {
+        const res = await patientsApi.archive(patientId, reason);
+        setPatients((prev) =>
+          prev.filter((p) => p.id !== patientId && String(p.numericId) !== String(patientId))
+        );
+        refreshNotificationsAndStats();
+        if (canViewAuditLogs(currentUser.role)) {
+          auditApi
+            .list({ page: 1, page_size: 50 })
+            .then((r) => setAuditLogs((r?.items || []).map(mapBackendAuditToUi)))
+            .catch(() => {});
+        }
+        addToast({
+          title: `Patient ${res.patient_code} archived`,
+          message: res.message,
+          type: 'info',
+        });
+        return res;
+      } catch (err) {
+        const parsed = extractApiError(err, 'Failed to archive patient.');
+        addToast({ title: 'Archival failed', message: parsed.message, type: 'error' });
+        throw new Error(parsed.message);
+      }
     },
-    [addToast, appendAuditLog, currentUser.name]
+    [addToast, currentUser, refreshNotificationsAndStats]
+  );
+
+  const fetchPatientDetails = useCallback(
+    async (patientId) => {
+      const [bp, vitalsList, reassessData, aiList] = await Promise.all([
+        patientsApi.get(patientId),
+        vitalsApi.list(patientId).catch(() => []),
+        reassessmentsApi.list(patientId).catch(() => ({ items: [], schedule: null })),
+        aiApi.listForPatient(patientId).catch(() => []),
+      ]);
+      const mappedSummaries = (aiList || []).map(mapBackendAISummaryToUi);
+      const mappedVitals = (vitalsList || []).map(mapBackendVitalToUi);
+      const mappedReassessments = (reassessData?.items || []).map(mapBackendReassessmentToUi);
+      let finalPatient = null;
+      setPatients((prev) => {
+        const existing = prev.find((p) => p.id === bp.patient_code);
+        finalPatient = mapBackendPatientToUi(bp, staffList, existing);
+        finalPatient.vitalsHistory = mappedVitals;
+        finalPatient.reassessments = mappedReassessments;
+        finalPatient.reassessmentSchedule = reassessData?.schedule || finalPatient.reassessmentSchedule;
+        if (mappedReassessments.length > 0) {
+          finalPatient.lastReassessmentAt = mappedReassessments[0].timestamp;
+        }
+        finalPatient.aiSummaries = mappedSummaries;
+        finalPatient.aiSummary = mappedSummaries[0] || finalPatient.aiSummary || null;
+        if (existing) {
+          return prev.map((p) => (p.id === bp.patient_code ? finalPatient : p));
+        }
+        return [finalPatient, ...prev];
+      });
+      return finalPatient;
+    },
+    [staffList]
+  );
+
+  // Automatically poll live queue while any recently saved/updated patient has pending or processing background AI analysis
+  const hasPendingAI = useMemo(() => {
+    const nowMs = Date.now();
+    return patients.some((p) => {
+      if (p.aiStatus === 'Processing') return true;
+      if (p.aiStatus !== 'Pending') return false;
+      const updatedMs = new Date(p.updatedAt || p.createdAt || 0).getTime();
+      return !Number.isNaN(updatedMs) && nowMs - updatedMs < 120000;
+    });
+  }, [patients]);
+
+  useEffect(() => {
+    if (!currentUser || !hasPendingAI) return undefined;
+    const timer = setInterval(async () => {
+      try {
+        const [queueRes, notifRes] = await Promise.all([
+          queueApi.snapshot(),
+          notificationsApi.list().catch(() => null),
+        ]);
+        if (notifRes?.items) {
+          const mappedNotifs = notifRes.items.map(mapBackendNotificationToUi);
+          setNotifications((prevNotifs) => {
+            const prevIds = new Set(prevNotifs.map((n) => n.id));
+            mappedNotifs
+              .filter(
+                (n) =>
+                  !prevIds.has(n.id) &&
+                  !n.acknowledged &&
+                  n.notificationType === 'AI_EMERGENCY_WARNING'
+              )
+              .forEach((n) => {
+                addToast({
+                  title: n.title,
+                  message: n.message,
+                  type: 'error',
+                  duration: 6000,
+                });
+              });
+            return mappedNotifs;
+          });
+        }
+        setPatients((prev) => {
+          const prevMap = new Map(prev.map((p) => [p.id, p]));
+          return (queueRes?.items || []).map((bp) => {
+            const existing = prevMap.get(bp.patient_code);
+            const mapped = mapBackendPatientToUi(bp, staffList, existing);
+            if (bp.latest_ai_summary) {
+              const latestUi = mapBackendAISummaryToUi(bp.latest_ai_summary);
+              const existingIds = new Set((existing?.aiSummaries || []).map((s) => s.id));
+              mapped.aiSummary = latestUi;
+              mapped.aiSummaries = existingIds.has(latestUi.id)
+                ? existing.aiSummaries.map((s) => (s.id === latestUi.id ? latestUi : s))
+                : [latestUi, ...(existing?.aiSummaries || [])];
+            }
+            return mapped;
+          });
+        });
+      } catch {
+        // Silent background poll retry on next tick
+      }
+    }, 2500);
+    return () => clearInterval(timer);
+  }, [addToast, currentUser, hasPendingAI, staffList]);
+
+  const createStaffMember = useCallback(
+    async (staffPayload) => {
+      try {
+        const created = await staffApi.create(staffPayload);
+        const mapped = mapBackendStaffToUi(created);
+        setStaffList((prev) => [mapped, ...prev]);
+        if (currentUser && canViewAuditLogs(currentUser.role)) {
+          auditApi
+            .list({ page: 1, page_size: 50 })
+            .then((res) => setAuditLogs((res?.items || []).map(mapBackendAuditToUi)))
+            .catch(() => {});
+        }
+        addToast({
+          title: 'Staff account created',
+          message: `${mapped.name} (${mapped.role}) added.`,
+          type: 'success',
+        });
+        return mapped;
+      } catch (err) {
+        const parsed = extractApiError(err, 'Failed to create staff account.');
+        addToast({ title: 'Staff creation failed', message: parsed.message, type: 'error' });
+        throw new Error(parsed.message);
+      }
+    },
+    [addToast, currentUser]
+  );
+
+  // Real Gemini AI integration actions
+  const generatePatientAISummary = useCallback(
+    async (patientId, { rawNotes = '', sourceLanguage = 'en' } = {}) => {
+      try {
+        const raw = await aiApi.summarize(patientId, {
+          raw_notes: rawNotes.trim() || null,
+          source_language: sourceLanguage || 'en',
+        });
+        const mapped = mapBackendAISummaryToUi(raw);
+        setPatients((prev) =>
+          prev.map((p) => {
+            if (p.id !== patientId) return p;
+            const nextSummaries = [mapped, ...(p.aiSummaries || [])];
+            return { ...p, aiSummaries: nextSummaries, aiSummary: mapped };
+          })
+        );
+        if (currentUser && canViewAuditLogs(currentUser.role)) {
+          auditApi
+            .list({ page: 1, page_size: 50 })
+            .then((r) => setAuditLogs((r?.items || []).map(mapBackendAuditToUi)))
+            .catch(() => {});
+        }
+        addToast({
+          title: 'Intake summary draft ready',
+          message: 'Staff review and approval is required before finalising.',
+          type: 'info',
+        });
+        return mapped;
+      } catch (err) {
+        const parsed = extractApiError(err, 'Failed to generate AI intake summary.');
+        addToast({ title: 'AI summarisation failed', message: parsed.message, type: 'error' });
+        throw new Error(parsed.message);
+      }
+    },
+    [addToast, currentUser]
+  );
+
+  const editAISummary = useCallback(
+    async (patientId, summaryId, { summaryText, translatedSummary, structuredExtraction }) => {
+      try {
+        const raw = await aiApi.edit(summaryId, {
+          summary_text: summaryText,
+          translated_summary: translatedSummary,
+          structured_extraction: structuredExtraction,
+        });
+        const mapped = mapBackendAISummaryToUi(raw);
+        setPatients((prev) =>
+          prev.map((p) => {
+            if (p.id !== patientId) return p;
+            const nextSummaries = (p.aiSummaries || []).map((s) =>
+              s.id === summaryId ? mapped : s
+            );
+            return {
+              ...p,
+              aiSummaries: nextSummaries,
+              aiSummary: p.aiSummary?.id === summaryId ? mapped : p.aiSummary,
+            };
+          })
+        );
+        addToast({
+          title: 'AI draft updated',
+          message: 'Draft edited; staff approval reset until re-confirmed.',
+          type: 'info',
+        });
+        return mapped;
+      } catch (err) {
+        const parsed = extractApiError(err, 'Failed to update AI draft.');
+        addToast({ title: 'Edit failed', message: parsed.message, type: 'error' });
+        throw new Error(parsed.message);
+      }
+    },
+    [addToast]
+  );
+
+  const translateAISummary = useCallback(
+    async (patientId, summaryId, targetLanguage) => {
+      try {
+        const raw = await aiApi.translate(summaryId, targetLanguage);
+        const mapped = mapBackendAISummaryToUi(raw);
+        setPatients((prev) =>
+          prev.map((p) => {
+            if (p.id !== patientId) return p;
+            const nextSummaries = (p.aiSummaries || []).map((s) =>
+              s.id === summaryId ? mapped : s
+            );
+            return {
+              ...p,
+              aiSummaries: nextSummaries,
+              aiSummary: p.aiSummary?.id === summaryId ? mapped : p.aiSummary,
+            };
+          })
+        );
+        addToast({
+          title: `Translated to ${targetLanguage}`,
+          message: 'Review translated summary before staff approval.',
+          type: 'success',
+        });
+        return mapped;
+      } catch (err) {
+        const parsed = extractApiError(err, 'Failed to translate AI summary.');
+        addToast({ title: 'Translation failed', message: parsed.message, type: 'error' });
+        throw new Error(parsed.message);
+      }
+    },
+    [addToast]
+  );
+
+  const approveAISummary = useCallback(
+    async (patientId, summaryId, { approved = true, reviewNotes = '' } = {}) => {
+      try {
+        const raw = await aiApi.approve(summaryId, { approved, reviewNotes });
+        const mapped = mapBackendAISummaryToUi(raw);
+        setPatients((prev) =>
+          prev.map((p) => {
+            if (p.id !== patientId) return p;
+            const nextSummaries = (p.aiSummaries || []).map((s) =>
+              s.id === summaryId ? mapped : s
+            );
+            return {
+              ...p,
+              aiSummaries: nextSummaries,
+              aiSummary: p.aiSummary?.id === summaryId ? mapped : p.aiSummary,
+            };
+          })
+        );
+        if (currentUser && canViewAuditLogs(currentUser.role)) {
+          auditApi
+            .list({ page: 1, page_size: 50 })
+            .then((r) => setAuditLogs((r?.items || []).map(mapBackendAuditToUi)))
+            .catch(() => {});
+        }
+        addToast({
+          title: approved ? 'AI summary approved by staff' : 'AI summary rejected',
+          message: `Recorded decision for ${patientId}.`,
+          type: approved ? 'success' : 'warning',
+        });
+        return mapped;
+      } catch (err) {
+        const parsed = extractApiError(err, 'Failed to record approval decision.');
+        addToast({ title: 'Approval failed', message: parsed.message, type: 'error' });
+        throw new Error(parsed.message);
+      }
+    },
+    [addToast, currentUser]
+  );
+
+  // Persistent vital signs, reassessment checks, and notification acknowledgements
+  const addVitalSigns = useCallback(
+    async (patientId, vitalInput) => {
+      try {
+        const raw = await vitalsApi.record(patientId, mapUiVitalToBackend(vitalInput));
+        const mapped = mapBackendVitalToUi(raw);
+        setPatients((prev) =>
+          prev.map((p) =>
+            p.id === patientId
+              ? { ...p, vitalsHistory: [mapped, ...(p.vitalsHistory || [])] }
+              : p
+          )
+        );
+        refreshNotificationsAndStats();
+        if (currentUser && canViewAuditLogs(currentUser.role)) {
+          auditApi
+            .list({ page: 1, page_size: 50 })
+            .then((r) => setAuditLogs((r?.items || []).map(mapBackendAuditToUi)))
+            .catch(() => {});
+        }
+        addToast({
+          title: 'Vital signs recorded',
+          message:
+            mapped.flaggedParameters?.length > 0
+              ? `Observation saved with ${mapped.flaggedParameters.length} flagged reading(s).`
+              : `Vital signs saved for ${patientId}.`,
+          type: mapped.flaggedParameters?.length > 0 ? 'warning' : 'success',
+        });
+        return mapped;
+      } catch (err) {
+        const parsed = extractApiError(err, 'Unable to record vital signs.');
+        addToast({ title: 'Vital entry failed', message: parsed.message, type: 'error' });
+        throw new Error(parsed.message);
+      }
+    },
+    [addToast, currentUser, refreshNotificationsAndStats]
   );
 
   const addReassessment = useCallback(
-    (patientId, { outcome, notes, newCategory }) => {
-      const nowIso = new Date().toISOString();
-      let prevCategory = '';
-      setPatients((prev) =>
-        prev.map((p) => {
-          if (p.id !== patientId) return p;
-          prevCategory = p.reviewCategory;
-          const check = {
-            id: `RA-${patientId}-${Date.now().toString().slice(-4)}`,
-            timestamp: nowIso,
-            staffName: currentUser.name,
-            outcome,
-            notes,
-          };
-          return {
-            ...p,
-            lastReassessmentAt: nowIso,
-            awaitingReview: false,
-            reviewCategory: newCategory || p.reviewCategory,
-            reassessments: [check, ...p.reassessments],
-          };
-        })
-      );
-
-      appendAuditLog({
-        action: 'Logged Reassessment Check',
-        patientId,
-        previousValue: prevCategory,
-        newValue: `${newCategory || prevCategory} (${outcome})`,
-        reason: notes || 'Scheduled reassessment completed.',
-      });
-
-      addToast({
-        title: 'Reassessment logged',
-        message: `${patientId} reassessment timer reset.`,
-        type: 'success',
-      });
+    async (patientId, { outcome, notes, newCategory }) => {
+      try {
+        const raw = await reassessmentsApi.record(patientId, {
+          outcome,
+          notes,
+          new_review_category: newCategory || null,
+        });
+        const mapped = mapBackendReassessmentToUi(raw);
+        setPatients((prev) =>
+          prev.map((p) =>
+            p.id === patientId
+              ? {
+                  ...p,
+                  lastReassessmentAt: mapped.timestamp,
+                  reviewCategory: mapped.newReviewCategory || p.reviewCategory,
+                  awaitingReview: (mapped.newReviewCategory || p.reviewCategory) === 'Needs review',
+                  reassessments: [mapped, ...(p.reassessments || [])],
+                }
+              : p
+          )
+        );
+        refreshNotificationsAndStats();
+        if (currentUser && canViewAuditLogs(currentUser.role)) {
+          auditApi
+            .list({ page: 1, page_size: 50 })
+            .then((r) => setAuditLogs((r?.items || []).map(mapBackendAuditToUi)))
+            .catch(() => {});
+        }
+        addToast({
+          title: 'Reassessment completed',
+          message: `${patientId} reassessment timer updated.`,
+          type: 'success',
+        });
+        return mapped;
+      } catch (err) {
+        const parsed = extractApiError(err, 'Unable to record reassessment.');
+        addToast({ title: 'Reassessment failed', message: parsed.message, type: 'error' });
+        throw new Error(parsed.message);
+      }
     },
-    [addToast, appendAuditLog, currentUser.name]
-  );
-
-  const generateDemoAISummary = useCallback(
-    (patientId) => {
-      const patient = patients.find((p) => p.id === patientId);
-      if (!patient) return;
-
-      const missing = getMissingPatientFields(patient);
-      const latest = patient.vitalsHistory[0];
-      const vitalsText = latest
-        ? `Latest recorded vitals: HR ${latest.heartRate ?? 'not recorded'} bpm, BP ${latest.systolicBp ?? '—'}/${latest.diastolicBp ?? '—'} mmHg, RR ${latest.respiratoryRate ?? 'not recorded'}/min, SpO2 ${latest.spo2 ?? 'not recorded'}%, Temp ${latest.temperature ?? 'not recorded'}°C.`
-        : 'No baseline vital signs have been recorded yet.';
-
-      const summary = {
-        generatedAt: new Date().toISOString(),
-        structuredNotes: `[Synthetic Prototype Output] ${patient.age ?? 'Age unknown'} y/o ${patient.sex || 'sex unrecorded'} (${patient.arrivalMode}) presenting with "${patient.chiefComplaint || 'chief complaint missing'}". Reported symptoms: ${patient.symptoms.length ? patient.symptoms.join(', ') : 'none documented'}. ${vitalsText} Intake notes: ${patient.additionalObservations || 'None.'}`,
-        missingHighlights:
-          missing.length > 0
-            ? missing
-            : ['All baseline structured intake fields are currently populated.'],
-        staffReviewed: false,
-        reviewedBy: null,
-        reviewedAt: null,
-      };
-
-      setPatients((prev) =>
-        prev.map((p) => (p.id === patientId ? { ...p, aiSummary: summary } : p))
-      );
-
-      appendAuditLog({
-        action: 'Generated Prototype AI Summary',
-        patientId,
-        previousValue: patient.aiSummary ? 'Prior AI summary' : 'None',
-        newValue: 'Unreviewed AI draft (Synthetic Demo)',
-        reason: 'Requested structured intake summary.',
-      });
-
-      addToast({
-        title: 'Prototype AI summary generated',
-        message: 'Staff review and confirmation required before relying on intake notes.',
-        type: 'info',
-      });
-    },
-    [addToast, appendAuditLog, patients]
-  );
-
-  const confirmAISummaryReview = useCallback(
-    (patientId, notes = 'Verified against patient chart') => {
-      const nowIso = new Date().toISOString();
-      setPatients((prev) =>
-        prev.map((p) =>
-          p.id === patientId && p.aiSummary
-            ? {
-                ...p,
-                aiSummary: {
-                  ...p.aiSummary,
-                  staffReviewed: true,
-                  reviewedBy: currentUser.name,
-                  reviewedAt: nowIso,
-                },
-              }
-            : p
-        )
-      );
-
-      appendAuditLog({
-        action: 'Confirmed AI Summary Review',
-        patientId,
-        previousValue: 'Unreviewed AI draft',
-        newValue: `Confirmed by ${currentUser.name}`,
-        reason: notes,
-      });
-
-      addToast({
-        title: 'AI summary confirmed by staff',
-        message: `Recorded confirmation for ${patientId}.`,
-        type: 'success',
-      });
-    },
-    [addToast, appendAuditLog, currentUser.name]
+    [addToast, currentUser, refreshNotificationsAndStats]
   );
 
   const acknowledgeNotification = useCallback(
-    (notifId) => {
-      const nowIso = new Date().toISOString();
-      let targetPatient = 'SYSTEM';
-      setNotifications((prev) =>
-        prev.map((n) => {
-          if (n.id !== notifId) return n;
-          targetPatient = n.patientId || 'SYSTEM';
-          return {
-            ...n,
-            acknowledged: true,
-            acknowledgedBy: currentUser.name,
-            acknowledgedAt: nowIso,
-          };
-        })
-      );
-
-      appendAuditLog({
-        action: 'Acknowledged Notification',
-        patientId: targetPatient,
-        previousValue: 'Unread alert',
-        newValue: 'Acknowledged',
-        reason: `Acknowledged by ${currentUser.name}`,
-      });
+    async (notifId) => {
+      try {
+        const raw = await notificationsApi.acknowledge(notifId);
+        const mapped = mapBackendNotificationToUi(raw);
+        setNotifications((prev) => prev.map((n) => (n.id === notifId ? mapped : n)));
+      } catch (err) {
+        const parsed = extractApiError(err, 'Unable to acknowledge notification.');
+        addToast({ title: 'Action failed', message: parsed.message, type: 'error' });
+      }
     },
-    [appendAuditLog, currentUser.name]
+    [addToast]
   );
 
-  const acknowledgeAllNotifications = useCallback(() => {
-    const nowIso = new Date().toISOString();
-    setNotifications((prev) =>
-      prev.map((n) =>
-        n.acknowledged
-          ? n
-          : {
-              ...n,
-              acknowledged: true,
-              acknowledgedBy: currentUser.name,
-              acknowledgedAt: nowIso,
-            }
-      )
-    );
-    addToast({
-      title: 'All notifications acknowledged',
-      message: 'Notification queue cleared for current shift view.',
-      type: 'info',
-    });
-  }, [addToast, currentUser.name]);
-
-  const toggleStaffStatus = useCallback((staffId) => {
-    setStaffList((prev) =>
-      prev.map((s) =>
-        s.id === staffId
-          ? {
-              ...s,
-              status: s.status === 'On Shift' ? 'Break (15m)' : 'On Shift',
-            }
-          : s
-      )
-    );
-  }, []);
-
-  const resetDemoData = useCallback(() => {
-    setPatients(INITIAL_DEMO_PATIENTS);
-    setNotifications(INITIAL_DEMO_NOTIFICATIONS);
-    setAuditLogs(INITIAL_DEMO_AUDIT_LOGS);
-    setStaffList(DEMO_STAFF);
-    clearDraft();
-    addToast({
-      title: 'Demonstration data reset',
-      message: 'Restored initial synthetic dataset.',
-      type: 'info',
-    });
-  }, [addToast, clearDraft]);
+  const acknowledgeAllNotifications = useCallback(async () => {
+    try {
+      await notificationsApi.acknowledgeAll();
+      const res = await notificationsApi.list();
+      setNotifications((res?.items || []).map(mapBackendNotificationToUi));
+      addToast({
+        title: 'All notifications acknowledged',
+        message: 'Notification queue cleared.',
+        type: 'info',
+      });
+    } catch (err) {
+      const parsed = extractApiError(err, 'Unable to acknowledge notifications.');
+      addToast({ title: 'Action failed', message: parsed.message, type: 'error' });
+    }
+  }, [addToast]);
 
   const metrics = useMemo(() => {
     const nowMs = Date.now();
     let awaitingReview = 0;
+    let awaitingAssessment = 0;
+    let underReview = 0;
     let immediate = 0;
     let urgent = 0;
     let reassessmentRequired = 0;
+    let completedRecords = 0;
     let incompleteRecords = 0;
 
     patients.forEach((p) => {
       if (p.awaitingReview || p.reviewCategory === 'Needs review') awaitingReview += 1;
+      if (
+        (p.clinicalPriority || 'Unassigned') === 'Unassigned' ||
+        p.reviewStatus === 'Awaiting Staff Assessment'
+      ) {
+        awaitingAssessment += 1;
+      }
+      if (['Staff Review Required', 'In Progress'].includes(p.reviewStatus)) {
+        underReview += 1;
+      }
+      if (p.reviewStatus === 'Completed') {
+        completedRecords += 1;
+      }
       if (p.reviewCategory === 'Immediate review') immediate += 1;
       if (p.reviewCategory === 'Urgent review') urgent += 1;
       if (getMissingPatientFields(p).length > 0) incompleteRecords += 1;
       const reassess = getReassessmentStatus(p, nowMs, preferences.reassessIntervals);
-      if (reassess.status === 'overdue' || reassess.status === 'due_soon') {
+      if (reassess.status === 'overdue' || reassess.status === 'due_soon' || p.reviewStatus === 'Reassessment Due') {
         reassessmentRequired += 1;
       }
     });
 
     return {
       totalPatients: patients.length,
+      awaitingAssessment,
+      underReview,
+      reassessmentRequired,
+      completedRecords,
       awaitingReview,
       immediate,
       urgent,
-      reassessmentRequired,
       incompleteRecords,
     };
   }, [patients, preferences.reassessIntervals]);
@@ -583,14 +966,24 @@ export function AppProvider({ children }) {
   );
 
   const value = {
+    currentUser,
+    isAuthenticated: Boolean(currentUser),
+    authLoading,
+    authError,
+    clearAuthError,
+    login,
+    logout,
     patients,
     staffList,
-    currentUser,
-    setCurrentUser,
     notifications,
     unreadNotificationsCount,
     auditLogs,
     arrivalStats,
+    backendHealth,
+    protocolStatus,
+    dataLoading,
+    dataError,
+    refreshData,
     metrics,
     preferences,
     setPreferences,
@@ -598,21 +991,25 @@ export function AppProvider({ children }) {
     saveDraft,
     clearDraft,
     registerPatient,
+    updatePatientRecord,
+    assignClinicalPriority,
     updateReviewCategory,
     assignPatientStaff,
+    archivePatient,
+    fetchPatientDetails,
+    createStaffMember,
+    generatePatientAISummary,
+    retryPatientAIAnalysis,
+    editAISummary,
+    translateAISummary,
+    approveAISummary,
     addVitalSigns,
     addReassessment,
-    generateDemoAISummary,
-    confirmAISummaryReview,
     acknowledgeNotification,
     acknowledgeAllNotifications,
-    toggleStaffStatus,
-    resetDemoData,
     toasts,
     addToast,
     dismissToast,
-    sessionLocked,
-    setSessionLocked,
   };
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;

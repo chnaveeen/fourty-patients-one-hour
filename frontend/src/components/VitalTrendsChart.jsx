@@ -75,7 +75,7 @@ export default function VitalTrendsChart({ vitalsHistory }) {
             type="monotone"
             dataKey="spo2"
             name="SpO2 (%)"
-            stroke="#0D9488"
+            stroke="#2563EB"
             strokeWidth={2}
             dot={{ r: 4 }}
             connectNulls={false}

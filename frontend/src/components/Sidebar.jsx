@@ -1,30 +1,29 @@
 import { NavLink } from 'react-router-dom';
 import {
-  Activity,
-  Bell,
   ChevronLeft,
   ChevronRight,
   ClipboardList,
   FileClock,
+  FolderHeart,
   LayoutDashboard,
   LogOut,
-  Settings,
   ShieldCheck,
+  Sparkles,
   UserCheck,
   UserPlus,
   X,
 } from 'lucide-react';
 import { useApp } from '../hooks/useApp';
+import { canViewAuditLogs, canViewStaff } from '../utils/permissions';
 
 const NAV_ITEMS = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
   { to: '/queue', label: 'Patient Queue', icon: ClipboardList },
   { to: '/register', label: 'Register Patient', icon: UserPlus },
-  { to: '/monitoring', label: 'Patient Monitoring', icon: Activity },
-  { to: '/notifications', label: 'Notifications', icon: Bell, showUnread: true },
-  { to: '/staff', label: 'Staff Management', icon: UserCheck },
-  { to: '/audit-logs', label: 'Audit Logs', icon: FileClock },
-  { to: '/settings', label: 'Settings', icon: Settings },
+  { to: '/records', label: 'Patient Records', icon: FolderHeart },
+  { to: '/ai-analysis', label: 'AI Patient Analysis', icon: Sparkles },
+  { to: '/staff', label: 'Staff Management', icon: UserCheck, check: canViewStaff },
+  { to: '/audit-logs', label: 'Audit Logs', icon: FileClock, check: canViewAuditLogs },
 ];
 
 export default function Sidebar({
@@ -34,7 +33,11 @@ export default function Sidebar({
   onCloseMobile,
   onRequestLogout,
 }) {
-  const { currentUser, unreadNotificationsCount } = useApp();
+  const { currentUser } = useApp();
+
+  const visibleNavItems = NAV_ITEMS.filter(
+    (item) => !item.check || item.check(currentUser?.role)
+  );
 
   return (
     <>
@@ -87,24 +90,9 @@ export default function Sidebar({
           </button>
         </div>
 
-        {!collapsed && (
-          <div className="sidebar-demo-pill" title="Prototype UI using synthetic demonstration records">
-            <span
-              style={{
-                width: '7px',
-                height: '7px',
-                borderRadius: '50%',
-                backgroundColor: '#2DD4BF',
-                flexShrink: 0,
-              }}
-            />
-            <span>Synthetic Demo Mode</span>
-          </div>
-        )}
-
         <nav className="sidebar-nav">
-          {!collapsed && <div className="sidebar-section-label">Operations</div>}
-          {NAV_ITEMS.map((item) => {
+          {!collapsed && <div className="sidebar-section-label">Hospital Workflow</div>}
+          {visibleNavItems.map((item) => {
             const Icon = item.icon;
             return (
               <NavLink
@@ -119,18 +107,6 @@ export default function Sidebar({
               >
                 <Icon size={18} aria-hidden="true" style={{ flexShrink: 0 }} />
                 {!collapsed && <span>{item.label}</span>}
-                {item.showUnread && unreadNotificationsCount > 0 && (
-                  <span
-                    className="sidebar-link-badge tabular-nums"
-                    style={
-                      collapsed
-                        ? { position: 'absolute', top: '6px', right: '8px', minWidth: '17px', height: '17px', fontSize: '0.65rem' }
-                        : undefined
-                    }
-                  >
-                    {unreadNotificationsCount}
-                  </span>
-                )}
               </NavLink>
             );
           })}
@@ -153,7 +129,7 @@ export default function Sidebar({
             type="button"
             className="sidebar-logout-btn"
             onClick={onRequestLogout}
-            title="Logout / Lock workstation"
+            title="Sign out"
           >
             <LogOut size={16} aria-hidden="true" />
             {!collapsed && <span>Logout</span>}

@@ -1,6 +1,148 @@
 /**
  * Workflow review categories (workflow labels, not clinically validated triage classifications)
  */
+export const AI_WARNING_CATEGORIES = {
+  EMERGENCY: 'Potential Emergency Warning',
+  URGENT: 'Urgent Staff Review Suggested',
+  ADDITIONAL: 'Additional Assessment Required',
+  NONE: 'No AI Warning Identified',
+  PENDING_FAILED: 'AI Analysis Pending/Failed',
+};
+
+export const AI_WARNING_META = {
+  'Potential Emergency Warning': {
+    label: 'Potential Emergency Warning',
+    shortLabel: 'Potential Emergency Warning',
+    badgeClass: 'badge--immediate',
+    rank: 1,
+    description:
+      'Documented information suggests a possible emergency requiring immediate qualified staff assessment.',
+  },
+  'Urgent Staff Review Suggested': {
+    label: 'Urgent Staff Review Suggested',
+    shortLabel: 'Urgent Review Suggested',
+    badgeClass: 'badge--urgent',
+    rank: 2,
+    description: 'Documented information requires prompt qualified staff review.',
+  },
+  'Additional Assessment Required': {
+    label: 'Additional Assessment Required',
+    shortLabel: 'Additional Assessment Required',
+    badgeClass: 'badge--needs',
+    rank: 3,
+    description: 'More information or clinical observations are needed.',
+  },
+  'AI Analysis Pending/Failed': {
+    label: 'AI Analysis Pending/Failed',
+    shortLabel: 'AI Analysis Pending/Failed',
+    badgeClass: 'badge--neutral',
+    rank: 4,
+    description: 'AI analysis is incomplete or unavailable; continue standard clinical assessment.',
+  },
+  'No AI Warning Identified': {
+    label: 'No AI Warning Identified',
+    shortLabel: 'No AI Warning Identified',
+    badgeClass: 'badge--routine',
+    rank: 5,
+    description:
+      'No warning was identified in the available documentation. This does NOT mean the patient is clinically safe or non-urgent.',
+  },
+};
+
+export function getAIWarningMeta(category) {
+  return AI_WARNING_META[category] || AI_WARNING_META['AI Analysis Pending/Failed'];
+}
+
+/**
+ * Computes deterministic line-wise queue ordering:
+ * Emergency -> Urgent -> Additional Assessment -> Normal/Routine -> Completed.
+ * Explicit Staff Clinical Priority always takes precedence over AI-suggested warning order.
+ */
+export function sortQueuePatients(patients = [], orderMode = 'staff') {
+  return [...patients].sort((a, b) => {
+    const aDone = a.reviewStatus === 'Completed' ? 1 : 0;
+    const bDone = b.reviewStatus === 'Completed' ? 1 : 0;
+    if (aDone !== bDone) return aDone - bDone;
+
+    if (orderMode === 'ai_suggested') {
+      const aWarnRank = getAIWarningMeta(a.aiWarningCategory).rank;
+      const bWarnRank = getAIWarningMeta(b.aiWarningCategory).rank;
+      if (aWarnRank !== bWarnRank) return aWarnRank - bWarnRank;
+      return new Date(a.arrivalTime).getTime() - new Date(b.arrivalTime).getTime();
+    }
+
+    const aMeta = getPriorityMeta(a.clinicalPriority);
+    const bMeta = getPriorityMeta(b.clinicalPriority);
+
+    const getLineRank = (p, pMeta) => {
+      if (pMeta.rank >= 1) return pMeta.rank * 10;
+      const warnCat = p.aiWarningCategory || 'AI Analysis Pending/Failed';
+      if (warnCat === 'Potential Emergency Warning') return 15;
+      if (warnCat === 'Urgent Staff Review Suggested') return 25;
+      if (warnCat === 'Additional Assessment Required') return 35;
+      if (warnCat === 'No AI Warning Identified') return 45;
+      return 38;
+    };
+
+    const aTier = getLineRank(a, aMeta);
+    const bTier = getLineRank(b, bMeta);
+    if (aTier !== bTier) return aTier - bTier;
+
+    return new Date(a.arrivalTime).getTime() - new Date(b.arrivalTime).getTime();
+  });
+}
+
+export const REVIEW_STATUSES = [
+  'Awaiting Staff Assessment',
+  'Staff Review Required',
+  'In Progress',
+  'Reassessment Due',
+  'Completed',
+];
+
+export const CLINICAL_PRIORITY_OPTIONS = [
+  {
+    level: 'Priority 1 - Immediate',
+    shortLabel: 'P1 · Immediate',
+    badgeClass: 'badge--immediate',
+    rank: 1,
+    reassessIntervalMin: 15,
+  },
+  {
+    level: 'Priority 2 - Urgent',
+    shortLabel: 'P2 · Urgent',
+    badgeClass: 'badge--urgent',
+    rank: 2,
+    reassessIntervalMin: 30,
+  },
+  {
+    level: 'Priority 3 - Semi-Urgent',
+    shortLabel: 'P3 · Semi-Urgent',
+    badgeClass: 'badge--needs',
+    rank: 3,
+    reassessIntervalMin: 45,
+  },
+  {
+    level: 'Priority 4 - Standard',
+    shortLabel: 'P4 · Standard',
+    badgeClass: 'badge--routine',
+    rank: 4,
+    reassessIntervalMin: 60,
+  },
+];
+
+export function getPriorityMeta(priority) {
+  const found = CLINICAL_PRIORITY_OPTIONS.find((p) => p.level === priority);
+  if (found) return found;
+  return {
+    level: 'Unassigned',
+    shortLabel: 'Awaiting Assessment',
+    badgeClass: 'badge--neutral',
+    rank: 0,
+    reassessIntervalMin: 20,
+  };
+}
+
 export const REVIEW_CATEGORIES = {
   IMMEDIATE: 'Immediate review',
   URGENT: 'Urgent review',
@@ -57,22 +199,27 @@ export const VITAL_DEFINITIONS = [
  * Never treats missing fields or unrecorded vitals as normal.
  */
 export function getMissingPatientFields(patient) {
-  const missing = [];
-  if (!patient.age && patient.age !== 0) missing.push('Age');
-  if (!patient.sex) missing.push('Sex');
-  if (!patient.chiefComplaint || !patient.chiefComplaint.trim()) missing.push('Chief complaint');
-  if (!patient.symptoms || patient.symptoms.length === 0) missing.push('Symptoms');
-  if (patient.allergyStatus === 'not_assessed' || !patient.allergiesRecorded) {
-    missing.push('Allergy status not assessed');
+  const missing = Array.isArray(patient.missingFieldLabels)
+    ? [...patient.missingFieldLabels]
+    : [];
+
+  if (!Array.isArray(patient.missingFieldLabels)) {
+    if (!patient.age && patient.age !== 0) missing.push('Age');
+    if (!patient.sex) missing.push('Sex');
+    if (!patient.chiefComplaint || !patient.chiefComplaint.trim()) missing.push('Chief complaint');
+    if (!patient.symptoms || patient.symptoms.length === 0) missing.push('Symptoms');
+    if (patient.allergyStatus === 'not_assessed' || !patient.allergiesRecorded) {
+      missing.push('Allergy status not assessed');
+    }
+    if (patient.medicationStatus === 'not_assessed') {
+      missing.push('Medication history not assessed');
+    }
+    if (!patient.assignedStaff) missing.push('Assigned staff');
   }
-  if (patient.medicationStatus === 'not_assessed') {
-    missing.push('Medication history not assessed');
-  }
-  if (!patient.assignedStaff) missing.push('Assigned staff');
 
   const latestVitals = patient.vitalsHistory?.[0];
   if (!latestVitals) {
-    missing.push('All baseline vital signs');
+    missing.push('Baseline vital signs not recorded');
   } else {
     VITAL_DEFINITIONS.forEach((v) => {
       if (latestVitals[v.key] === null || latestVitals[v.key] === undefined || latestVitals[v.key] === '') {

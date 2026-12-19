@@ -1,13 +1,16 @@
 import { useMemo, useState } from 'react';
-import { FileClock } from 'lucide-react';
+import { FileClock, Lock } from 'lucide-react';
 import AuditTable from '../components/AuditTable';
 import SearchBar from '../components/SearchBar';
 import { useApp } from '../hooks/useApp';
+import { canViewAuditLogs } from '../utils/permissions';
 
 export default function AuditLogsPage() {
-  const { auditLogs, staffList } = useApp();
+  const { currentUser, auditLogs, staffList } = useApp();
   const [query, setQuery] = useState('');
   const [staffFilter, setStaffFilter] = useState('ALL');
+
+  const allowed = canViewAuditLogs(currentUser?.role);
 
   const filteredLogs = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -24,13 +27,27 @@ export default function AuditLogsPage() {
     });
   }, [auditLogs, query, staffFilter]);
 
+  if (!allowed) {
+    return (
+      <div className="card" style={{ padding: '32px', textAlign: 'center' }}>
+        <div style={{ display: 'inline-flex', padding: '12px', borderRadius: '12px', background: '#FEF2F2', color: '#DC2626', marginBottom: '12px' }}>
+          <Lock size={24} />
+        </div>
+        <h2 style={{ margin: '0 0 8px', color: 'var(--color-primary)' }}>Restricted Access</h2>
+        <p style={{ margin: 0, color: 'var(--color-text-secondary)', maxWidth: '460px', marginInline: 'auto' }}>
+          Audit logs are accessible only to authorised administrators. Your active role is <strong>{currentUser?.role}</strong>.
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div>
       <div className="page-header">
         <div>
           <h2 className="page-title">Audit Logs</h2>
           <p className="page-description">
-            Immutable chronological trail of staff review category edits, vital entries, reassessments, and AI summary confirmations.
+            Compliance and operational activity log across staff sign-ins, patient updates, and clinical documentation approvals.
           </p>
         </div>
       </div>
@@ -56,8 +73,8 @@ export default function AuditLogsPage() {
             >
               <option value="ALL">All staff members</option>
               {staffList.map((s) => (
-                <option key={s.id} value={s.name}>
-                  {s.name}
+                <option key={s.id} value={s.username}>
+                  {s.name} (@{s.username})
                 </option>
               ))}
             </select>

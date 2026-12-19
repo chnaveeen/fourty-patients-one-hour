@@ -1,18 +1,20 @@
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Activity, AlertTriangle, Clock, PlusCircle } from 'lucide-react';
+import { Activity, AlertTriangle, Eye, PlusCircle } from 'lucide-react';
+import EmptyState from '../components/EmptyState';
 import Modal from '../components/Modal';
 import PriorityBadge from '../components/PriorityBadge';
+import SearchBar from '../components/SearchBar';
 import { useApp } from '../hooks/useApp';
 import {
-  formatRelativeMinutes,
+  formatDateTimeShort,
   formatVitalCompact,
-  getMissingVitalsList,
-  getReassessmentStatus,
+  getMissingPatientFields,
 } from '../utils/clinicalHelpers';
 
 export default function PatientMonitoringPage() {
-  const { patients, preferences, addVitalSigns } = useApp();
+  const { patients, addVitalSigns } = useApp();
+  const [search, setSearch] = useState('');
   const [quickVitalPatient, setQuickVitalPatient] = useState(null);
   const [quickForm, setQuickForm] = useState({
     heartRate: '',
@@ -21,178 +23,216 @@ export default function PatientMonitoringPage() {
     respiratoryRate: '',
     spo2: '',
     temperature: '',
-    painScore: '',
     consciousness: 'Alert',
     notes: '',
   });
 
-  const monitoredList = useMemo(() => {
-    const nowMs = Date.now();
+  const filteredRecords = useMemo(() => {
+    const q = search.trim().toLowerCase();
     return patients
-      .map((p) => {
-        const latest = p.vitalsHistory[0] || null;
-        const missingVitals = getMissingVitalsList(latest);
-        const reassess = getReassessmentStatus(p, nowMs, preferences.reassessIntervals);
-        return { patient: p, latest, missingVitals, reassess };
+      .filter((p) => {
+        if (!q) return true;
+        return (
+          p.id.toLowerCase().includes(q) ||
+          (p.displayName || '').toLowerCase().includes(q) ||
+          (p.chiefComplaint || '').toLowerCase().includes(q)
+        );
       })
-      .sort((a, b) => a.reassess.dueInMin - b.reassess.dueInMin);
-  }, [patients, preferences.reassessIntervals]);
+      .map((p) => ({
+        patient: p,
+        latest: p.vitalsHistory[0] || null,
+        missing: getMissingPatientFields(p),
+      }));
+  }, [patients, search]);
 
-  const handleQuickVitalSubmit = (e) => {
+  const handleQuickVitalSubmit = async (e) => {
     e.preventDefault();
     if (!quickVitalPatient) return;
-    addVitalSigns(quickVitalPatient.id, quickForm);
-    setQuickVitalPatient(null);
-    setQuickForm({
-      heartRate: '',
-      systolicBp: '',
-      diastolicBp: '',
-      respiratoryRate: '',
-      spo2: '',
-      temperature: '',
-      painScore: '',
-      consciousness: 'Alert',
-      notes: '',
-    });
+    try {
+      await addVitalSigns(quickVitalPatient.id, quickForm);
+      setQuickVitalPatient(null);
+      setQuickForm({
+        heartRate: '',
+        systolicBp: '',
+        diastolicBp: '',
+        respiratoryRate: '',
+        spo2: '',
+        temperature: '',
+        consciousness: 'Alert',
+        notes: '',
+      });
+    } catch {
+      // Displayed via AppContext toast
+    }
   };
 
   return (
     <div>
       <div className="page-header">
         <div>
-          <h2 className="page-title">Patient Monitoring &amp; Reassessment Surveillance</h2>
+          <h2 className="page-title">Patient Records</h2>
           <p className="page-description">
-            Track reassessment countdowns and incomplete baseline vital sets across all active patients.
+            Search active clinical records, review vital-sign completeness, and record bedside observations.
           </p>
         </div>
       </div>
 
-      <div className="card" style={{ overflow: 'hidden' }}>
-        <div className="card-header">
-          <h3 className="card-title">
-            <Activity size={18} color="#0D9488" />
-            Active Monitoring Board
-          </h3>
-          <span className="badge badge--neutral tabular-nums">
-            Sorted by earliest reassessment due
-          </span>
-        </div>
-
-        <div className="table-container">
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>Patient</th>
-                <th>Review category</th>
-                <th>Reassessment status</th>
-                <th>Latest recorded vitals</th>
-                <th>Missing reading warnings</th>
-                <th style={{ textAlign: 'right' }}>Quick action</th>
-              </tr>
-            </thead>
-            <tbody>
-              {monitoredList.map(({ patient, latest, missingVitals, reassess }) => (
-                <tr key={patient.id}>
-                  <td>
-                    <Link
-                      to={`/patients/${patient.id}`}
-                      className="tabular-nums"
-                      style={{ fontWeight: 700, color: 'var(--color-primary)' }}
-                    >
-                      {patient.id}
-                    </Link>
-                    <div style={{ fontSize: '0.78rem', color: 'var(--color-text-secondary)' }}>
-                      {patient.chiefComplaint || 'Chief complaint missing'}
-                    </div>
-                  </td>
-
-                  <td>
-                    <PriorityBadge category={patient.reviewCategory} />
-                  </td>
-
-                  <td className="tabular-nums">
-                    <span
-                      className={`badge ${
-                        reassess.status === 'overdue'
-                          ? 'badge--danger'
-                          : reassess.status === 'due_soon'
-                            ? 'badge--warning'
-                            : 'badge--success'
-                      }`}
-                    >
-                      <Clock size={12} />
-                      {reassess.label}
-                    </span>
-                    <div style={{ fontSize: '0.75rem', color: 'var(--color-text-secondary)', marginTop: '3px' }}>
-                      Last check: {patient.lastReassessmentAt ? formatRelativeMinutes(patient.lastReassessmentAt) : 'Never'}
-                    </div>
-                  </td>
-
-                  <td className="tabular-nums" style={{ fontSize: '0.825rem' }}>
-                    {latest ? (
-                      <>
-                        <div>{formatVitalCompact(latest)}</div>
-                        <div style={{ fontSize: '0.74rem', color: 'var(--color-text-secondary)' }}>
-                          {formatRelativeMinutes(latest.recordedAt)} by {latest.recordedBy}
-                        </div>
-                      </>
-                    ) : (
-                      <span className="badge badge--danger">No vitals recorded</span>
-                    )}
-                  </td>
-
-                  <td>
-                    {missingVitals.length > 0 ? (
-                      <span className="badge badge--warning" title={missingVitals.join(', ')}>
-                        <AlertTriangle size={12} />
-                        Missing: {missingVitals.slice(0, 2).join(', ')}
-                        {missingVitals.length > 2 ? ` +${missingVitals.length - 2}` : ''}
-                      </span>
-                    ) : (
-                      <span className="badge badge--success">All 6 core vitals present</span>
-                    )}
-                  </td>
-
-                  <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                    <div style={{ display: 'inline-flex', gap: '8px' }}>
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        onClick={() => setQuickVitalPatient(patient)}
-                      >
-                        <PlusCircle size={14} />
-                        Record Vitals
-                      </button>
-                      <Link to={`/patients/${patient.id}`} className="btn btn-outline btn-sm">
-                        Chart
-                      </Link>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+      <div className="card" style={{ marginBottom: '16px' }}>
+        <div className="card-body">
+          <SearchBar
+            value={search}
+            onChange={setSearch}
+            placeholder="Search patient records by ID, name, or complaint..."
+            ariaLabel="Search patient records"
+          />
         </div>
       </div>
+
+      {filteredRecords.length === 0 ? (
+        <div className="card">
+          <EmptyState
+            icon={Activity}
+            title="No patient records found"
+            description="Adjust your search query or register a new patient."
+          />
+        </div>
+      ) : (
+        <>
+          {/* Desktop Table */}
+          <div className="card queue-table-desktop" style={{ overflow: 'hidden' }}>
+            <div className="table-container">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Patient ID</th>
+                    <th>Patient name</th>
+                    <th>Priority</th>
+                    <th>Latest observations</th>
+                    <th>Missing fields</th>
+                    <th>Recorded</th>
+                    <th style={{ textAlign: 'right' }}>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredRecords.map(({ patient, latest, missing }) => (
+                    <tr key={patient.id}>
+                      <td>
+                        <Link
+                          to={`/patients/${patient.id}`}
+                          className="tabular-nums"
+                          style={{ fontWeight: 700, color: 'var(--color-primary)' }}
+                        >
+                          {patient.id}
+                        </Link>
+                      </td>
+                      <td style={{ fontWeight: 600 }}>{patient.displayName}</td>
+                      <td>
+                        <PriorityBadge priority={patient.clinicalPriority} />
+                      </td>
+                      <td className="tabular-nums" style={{ fontSize: '0.84rem' }}>
+                        {latest ? formatVitalCompact(latest) : 'No vitals recorded'}
+                      </td>
+                      <td>
+                        {missing.length > 0 ? (
+                          <span className="badge badge--warning">
+                            <AlertTriangle size={12} />
+                            {missing.length} missing
+                          </span>
+                        ) : (
+                          <span className="badge badge--success">Complete</span>
+                        )}
+                      </td>
+                      <td className="tabular-nums" style={{ fontSize: '0.82rem', color: 'var(--color-text-secondary)' }}>
+                        {formatDateTimeShort(patient.arrivalTime)}
+                      </td>
+                      <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                        <div style={{ display: 'inline-flex', gap: '8px' }}>
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            onClick={() => setQuickVitalPatient(patient)}
+                          >
+                            <PlusCircle size={14} />
+                            Record Vitals
+                          </button>
+                          <Link to={`/patients/${patient.id}`} className="btn btn-secondary btn-sm">
+                            <Eye size={14} />
+                            Open
+                          </Link>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Mobile Cards */}
+          <div className="queue-cards-mobile">
+            {filteredRecords.map(({ patient, latest, missing }) => (
+              <article key={patient.id} className="card" style={{ padding: '16px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px', marginBottom: '8px' }}>
+                  <div>
+                    <div style={{ fontWeight: 700, color: 'var(--color-primary)' }}>
+                      {patient.id} · {patient.displayName}
+                    </div>
+                    <div style={{ fontSize: '0.82rem', color: 'var(--color-text-secondary)' }}>
+                      {patient.chiefComplaint}
+                    </div>
+                  </div>
+                  <PriorityBadge priority={patient.clinicalPriority} />
+                </div>
+
+                <div style={{ fontSize: '0.84rem', marginBottom: '12px', display: 'grid', gap: '4px' }}>
+                  <div>
+                    <strong>Observations:</strong> {latest ? formatVitalCompact(latest) : 'None recorded'}
+                  </div>
+                  <div>
+                    <strong>Completeness:</strong>{' '}
+                    {missing.length > 0 ? `${missing.length} missing field(s)` : 'Core intake complete'}
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    style={{ flex: 1 }}
+                    onClick={() => setQuickVitalPatient(patient)}
+                  >
+                    <PlusCircle size={15} />
+                    Record Vitals
+                  </button>
+                  <Link to={`/patients/${patient.id}`} className="btn btn-secondary" style={{ flex: 1 }}>
+                    <Eye size={15} />
+                    View Record
+                  </Link>
+                </div>
+              </article>
+            ))}
+          </div>
+        </>
+      )}
 
       <Modal
         isOpen={Boolean(quickVitalPatient)}
         onClose={() => setQuickVitalPatient(null)}
-        title={`Record Vital Signs — ${quickVitalPatient?.id || ''}`}
+        title={`Record Observations — ${quickVitalPatient?.id || ''}`}
         size="lg"
         footer={
           <>
             <button type="button" className="btn btn-outline" onClick={() => setQuickVitalPatient(null)}>
               Cancel
             </button>
-            <button type="submit" form="quick-vitals-form" className="btn btn-primary">
+            <button type="submit" form="quick-vitals-form" className="btn btn-secondary">
               Save Vital Reading
             </button>
           </>
         }
       >
         <form id="quick-vitals-form" onSubmit={handleQuickVitalSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-          <div className="alert alert--warning" style={{ padding: '10px 14px' }}>
+          <div className="alert alert--warning">
             <AlertTriangle size={16} style={{ flexShrink: 0 }} />
             <span>Leave unmeasured fields blank. Blank parameters remain flagged as Not recorded.</span>
           </div>
@@ -267,7 +307,7 @@ export default function PatientMonitoringPage() {
               id="qm-notes"
               type="text"
               className="form-input"
-              placeholder="Optional note..."
+              placeholder="Optional observation note..."
               value={quickForm.notes}
               onChange={(e) => setQuickForm({ ...quickForm, notes: e.target.value })}
             />
